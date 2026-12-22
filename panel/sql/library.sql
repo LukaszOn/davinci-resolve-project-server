@@ -12,7 +12,7 @@ REVOKE ALL ON SCHEMA resolve_library_access FROM PUBLIC;
 -- A restored library may retain helper functions from another installation.
 CREATE TEMP VIEW collaboration_schemas AS
 SELECT n.oid, n.nspname, n.nspowner FROM pg_namespace n
-WHERE n.nspname !~ '^(pg_|information_schema$|resolve_library_access$)'
+WHERE n.nspname !~ '^(pg_|information_schema$|dpm_backup$|resolve_library_access$)'
   AND NOT EXISTS (
       SELECT FROM pg_proc p JOIN pg_roles owner ON owner.oid = p.proowner
       WHERE p.pronamespace = n.oid AND p.proname = 'share_new_objects' AND p.pronargs = 0
@@ -60,6 +60,10 @@ DECLARE
     created_schema name;
     object_record record;
 BEGIN
+    -- A logical restore can load this trigger before the cluster roles exist.
+    IF to_regrole('resolve_panel_members') IS NULL OR to_regrole(editor_role::text) IS NULL THEN
+        RETURN;
+    END IF;
     IF NOT pg_has_role(session_user, 'resolve_panel_members', 'MEMBER')
         OR NOT pg_has_role(session_user, editor_role, 'MEMBER') THEN
         RETURN;
@@ -74,7 +78,7 @@ BEGIN
     FOR created_schema IN
         SELECT DISTINCT n.nspname FROM pg_event_trigger_ddl_commands() d
         JOIN pg_namespace n ON n.oid = d.objid AND d.classid = 'pg_namespace'::regclass
-        WHERE NOT d.in_extension AND n.nspname !~ '^(pg_|information_schema$|resolve_library_access$)'
+        WHERE NOT d.in_extension AND n.nspname !~ '^(pg_|information_schema$|dpm_backup$|resolve_library_access$)'
           AND n.oid <> ALL(helper_schemas)
     LOOP
         EXECUTE format('GRANT USAGE, CREATE ON SCHEMA %I TO %I', created_schema, editor_role);
@@ -84,7 +88,7 @@ BEGIN
         SELECT DISTINCT n.nspname, c.relname, c.relkind FROM pg_event_trigger_ddl_commands() d
         JOIN pg_class c ON c.oid = d.objid AND d.classid = 'pg_class'::regclass
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE NOT d.in_extension AND n.nspname !~ '^(pg_|information_schema$|resolve_library_access$)'
+        WHERE NOT d.in_extension AND n.nspname !~ '^(pg_|information_schema$|dpm_backup$|resolve_library_access$)'
           AND n.oid <> ALL(helper_schemas)
     LOOP
         IF object_record.relkind = 'S' THEN

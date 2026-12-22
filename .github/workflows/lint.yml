@@ -1,38 +1,59 @@
----
-name: Lint
+name: Checks
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
-  run-lint:
-    name: Lint
+  checks:
     runs-on: ubuntu-latest
-
-    permissions:
-      # to fix any linting issues
-      contents: write
-      packages: read
-      # To report GitHub Actions status checks
-      statuses: write
-
+    timeout-minutes: 20
     steps:
-      - name: Check out the codebase.
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # Full git history is needed to get a proper list of changed files
+          persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
-
-      - name: Lint Code Base
-        uses: github/super-linter/slim@v7
-        env:
-          VALIDATE_RENOVATE: false
-          FIX_YAML_PRETTIER: true
-          FIX_MARKDOWN_PRETTIER: true
-          FIX_MARKDOWN: true
-          FIX_JSON_PRETTIER: true
-          FIX_JSON: true
-          DEFAULT_BRANCH: main
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check for secrets and vulnerable dependencies
+        run: bash scripts/scan.sh
+      - name: Check public paths and deployment files
+        run: |
+          python3 scripts/privacy.py --ci
+          python3 scripts/compose.py --check
+          bash tests/portable.sh
+          bash tests/pair.sh --compose
+          for script in replication/*.sh recovery/*.sh; do bash -n "$script"; done
+          bash -n deployment/scheduler.sh
+          bash -n deployment/verify.sh
+          sh -n deployment/provision.sh
+          node --check panel/app/static/panel.js
+          node --check panel/app/static/avatar.js
+          for script in panel/*.sh panel/sql/*.sh; do sh -n "$script"; done
+      - name: Test the panel
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --only-binary=:all: -r panel/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -v
+      - name: Validate Compose with throwaway credentials
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export PGADMIN_DEFAULT_PASSWORD="$(openssl rand -hex 24)"
+          export PANEL_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          export PGADMIN_DEFAULT_EMAIL=admin@example.org
+          export COMPOSE_PROFILES=pgadmin,verify
+          python3 scripts/doctor.py
+          python3 scripts/doctor.py -f davinci-resolve-project-server-with-manager.yml
+          docker compose -f davinci-resolve-project-server-with-manager.yml -f compose.notify.yml config --quiet
+          python3 panel/configure.py init --db-host postgres --output panel/.env
+          docker compose -f docker-compose.yml -f compose.panel.yml config --quiet
+          for stack in docker-compose.yml davinci-resolve-project-server*.yml; do
+            docker compose -f "$stack" config --quiet
+          done

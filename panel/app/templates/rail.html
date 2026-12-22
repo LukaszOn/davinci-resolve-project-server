@@ -1,0 +1,46 @@
+  <aside class="rail">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span><strong>{{ panel_display_name }}</strong><small>{{ tr('DaVinci Resolve libraries') }}</small></span>
+    </a>
+    {% if request.endpoint == 'backups' %}
+    <a class="rail-link" href="{{ url_for('index') }}">← {{ tr('Users') }}</a>
+    {% else %}
+    <nav aria-label="{{ tr('Filter users') }}">
+      <a class="rail-link{% if not library_filter %} current{% endif %}" href="{{ url_for('index') }}" {% if not library_filter %}aria-current="page"{% endif %}>
+        <span class="people-icon" aria-hidden="true"></span> {{ tr('Users') }} <span class="rail-count">{{ total }}</span>
+      </a>
+      <h2>{{ tr('Libraries') }}</h2>
+      {% for library in libraries %}
+        <a class="rail-link{% if library_filter == library %} current{% endif %}" href="{{ url_for('index', biblioteka=library) }}" {% if library_filter == library %}aria-current="page"{% endif %}>
+          <span class="library-icon" aria-hidden="true"></span><span class="rail-library">{{ library }}</span><span class="rail-count">{{ counts[library] }}</span>
+        </a>
+      {% else %}
+        <p class="rail-empty">{{ tr('No connected libraries') }}</p>
+      {% endfor %}
+      <form class="library-filter" action="{{ url_for('index') }}" method="get">
+        <label for="library-filter">{{ tr('Libraries') }}</label>
+        <select id="library-filter" name="biblioteka">
+          <option value="">{{ tr('Show everyone') }} ({{ total }})</option>
+          {% for library in libraries %}
+            <option value="{{ library }}"{% if library_filter == library %} selected{% endif %}>{{ library }} ({{ counts[library] }})</option>
+          {% else %}
+            <option disabled>{{ tr('No connected libraries') }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit">{{ tr('Apply') }}</button>
+      </form>
+    </nav>
+    {% endif %}
+    {% if show_backups %}
+    <a class="rail-link backup-link{% if request.endpoint == 'backups' %} current{% endif %}" href="{{ url_for('backups') }}"
+       {% if request.endpoint == 'backups' %}aria-current="page"{% endif %}>{{ tr('Backups') }}</a>
+    {% endif %}
+    <div class="rail-preferences">
+      {% include 'language.html' %}
+    </div>
+    <form action="{{ url_for('logout') }}" method="post" class="rail-foot">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit"><span aria-hidden="true">↗</span> {{ tr('Sign out') }}</button>
+    </form>
+  </aside>

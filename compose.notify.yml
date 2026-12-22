@@ -1,0 +1,21 @@
+# Requires secrets/notifications.json.
+services:
+  backup-notify:
+    image: python:3.13-slim
+    user: "10001:10001"
+    entrypoint: ["python", "-B", "/notify/notify.py"]
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      BACKUP_DATABASES: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+      BACKUP_MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-36}
+    secrets: [notifications]
+    volumes:
+      - backup-status:/status:ro
+      - ./panel/app/backup_status.py:/notify/backup_status.py:ro
+      - ./scripts/notify.py:/notify/notify.py:ro
+secrets:
+  notifications:
+    file: ./secrets/notifications.json

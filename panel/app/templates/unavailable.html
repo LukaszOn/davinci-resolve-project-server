@@ -3,12 +3,22 @@
 {% block body %}
 <main class="single">
   <div class="single-card">
-    <h1>{{ tr('The session or form has expired') if invalid else tr('Panel temporarily unavailable') }}</h1>
-    {% if not invalid and panel_managed_library %}
-      <p>{{ tr('The panel needs the {library} library. Create it in DaVinci Resolve or restore it from a backup, wait a moment, and refresh the page.', library=panel_managed_library) }}</p>
-      <p>{{ tr('If the library already exists, check the logs for the panel-setup service.') }}</p>
+    {% if too_large %}
+      <h1>{{ tr('The form is too large') }}</h1>
+      <p>{{ tr('Nothing was saved. Choose a smaller photo or submit the account without one.') }}</p>
+    {% elif invalid %}
+      <h1>{{ tr('The session or form has expired') }}</h1>
+      <p>{{ tr('Return to the panel and try again.') }}</p>
     {% else %}
-      <p>{{ tr('Return to the panel and try again.') if invalid else tr('Check the PostgreSQL connection and the panel configuration.') }}</p>
+      <h1>{{ tr('Panel temporarily unavailable') }}</h1>
+      {% if panel_managed_library %}
+        <p>{{ tr('The panel cannot read the account registry. Check PostgreSQL and the panel-setup logs. If this is a new installation, create the {library} library in Resolve.', library=panel_managed_library) }}</p>
+      {% else %}
+        <p>{{ tr('Check the PostgreSQL connection and the panel configuration.') }}</p>
+      {% endif %}
+      {% if show_backups and session.get('admin') and not session.get('principal') %}
+        <a class="button secondary" href="{{ url_for('backups') }}">{{ tr('Backups') }}</a>
+      {% endif %}
     {% endif %}
     <a class="button primary" href="{{ url_for('index') }}">{{ tr('Back to the panel') }}</a>
     {% include 'language.html' %}

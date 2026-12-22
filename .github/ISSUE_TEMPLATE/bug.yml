@@ -1,0 +1,35 @@
+name: Bug report / Błąd
+description: Report a reproducible problem without private data.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not share real names, projects, credentials, .env, full logs or backups.
+        Zgłoszenie jest publiczne. Usuń dane prywatne, hasła i nazwy projektów.
+        [Report a security issue privately / Zgłoś problem bezpieczeństwa prywatnie](https://github.com/LukaszOn/davinci-resolve-project-server/security/advisories/new)
+  - type: input
+    id: version
+    attributes:
+      label: Version and deployment / Wersja i wariant instalacji
+      placeholder: Server + Manager, PostgreSQL 18, Docker Compose
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and expected result / Kroki i oczekiwany wynik
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result / Co się stało
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy / Prywatność
+      options:
+        - label: I removed personal data and secrets / Usunięto dane prywatne i hasła
+          required: true

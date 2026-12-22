@@ -1,12 +1,22 @@
-FROM postgres:18
+FROM python:3.13-slim-trixie
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /panel
+COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/project-manager/
+RUN test -s /usr/share/common-licenses/GPL-3 && test -s /usr/share/common-licenses/LGPL-3
 COPY requirements.txt .
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3-venv \
-    && python3 -m venv /venv \
-    && /venv/bin/pip install --no-cache-dir -r requirements.txt \
+# Match the owner of PGDATA in the supported official Debian PostgreSQL
+# containers. The setup job needs psql and file access, never a server.
+RUN groupadd --system --gid 999 postgres \
+    && useradd --system --uid 999 --gid postgres --home-dir /var/lib/postgresql --no-create-home postgres \
+    && install -d -o 10001 -g 10001 -m 0700 /run/panel-auth \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends upgrade \
+    && apt-get install -y --no-install-recommends postgresql-client util-linux \
+    && command -v setpriv \
+    && python -m venv --without-pip /venv \
+    && pip --python /venv install --no-cache-dir -r requirements.txt \
+    && python -m pip uninstall -y pip \
     && rm -rf /var/lib/apt/lists/*
 COPY app/ .
 COPY bootstrap.sh install-db.sh ./

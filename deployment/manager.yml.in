@@ -1,0 +1,75 @@
+  panel-setup:
+    image: @IMAGE@
+@BUILD@    secrets: [postgres_password]
+    user: "0:0"
+    entrypoint: ["sh", "/panel/bootstrap.sh", "configure"]
+    restart: "on-failure:3"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PANEL_DB_USER: ${PANEL_DB_USER:-}
+      RESOLVE_LIBRARY: ${RESOLVE_LIBRARY:-studio}
+    volumes:
+      - "${POSTGRES_DATA_DIR:-pgdata}:/var/lib/postgresql"
+      - panel-secrets:/run/resolve-panel
+    security_opt:
+      - no-new-privileges:true
+
+  panel-auth:
+    image: @IMAGE@
+    pull_policy: @PULL@
+    entrypoint: ["/venv/bin/python", "/panel/settings.py"]
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    secrets: [panel_admin_password]
+    environment:
+      PANEL_ADMIN_PASSWORD_FILE: /run/secrets/panel_admin_password
+    volumes:
+      - panel-auth:/run/panel-auth
+
+  resolve-panel:
+    image: @IMAGE@
+    pull_policy: @PULL@
+    restart: unless-stopped
+    depends_on:
+      panel-setup:
+        condition: service_started
+      panel-auth:
+        condition: service_completed_successfully
+    environment:
+      PANEL_DISPLAY_NAME: Project Manager for DaVinci Resolve
+      PANEL_DB_HOST: postgres
+      PANEL_DB_NAME: postgres
+      PANEL_DB_USER: ${PANEL_DB_USER:-}
+      PANEL_MANAGED_LIBRARY: ${RESOLVE_LIBRARY:-studio}
+      PANEL_ADMIN_HASH_FILE: /run/panel-auth/admin.hash
+      BACKUP_DATABASES: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+      BACKUP_MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-36}
+      PANEL_DB_PASSWORD_FILE: /run/resolve-panel/agent-password
+      PANEL_SESSION_KEY_FILE: /run/resolve-panel/session-key
+      PANEL_SECURE_COOKIE: ${PANEL_SECURE_COOKIE:-0}
+    ports:
+      - target: 8080
+        published: "${PANEL_PORT:-3012}"
+        host_ip: ${PANEL_BIND_IP:-127.0.0.1}
+    volumes:
+      - panel-secrets:/run/resolve-panel:ro
+      - panel-auth:/run/panel-auth:ro
+      - backup-status:/status:ro
+      - backup-requests:/requests
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=4).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5

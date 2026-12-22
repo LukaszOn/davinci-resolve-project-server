@@ -1,20 +1,15 @@
-# Paste this file into your stack editor or save it as compose.yml.
-# Dodaj POSTGRES_PASSWORD, PGADMIN_DEFAULT_EMAIL i PGADMIN_DEFAULT_PASSWORD.
-# RESOLVE_LIBRARY is the library name you will create in Resolve (default: studio).
-# For access from another computer, set POSTGRES_BIND_IP to the Docker host address.
-x-postgres: &postgres-environment
-  POSTGRES_USER: ${POSTGRES_USER:-postgres}
-  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
-  TZ: ${TZ:-UTC}
-
+# Generated from deployment/ by scripts/compose.py
 services:
   postgres:
     image: postgres:${POSTGRES_VERSION:-18}
     restart: unless-stopped
     environment:
-      <<: *postgres-environment
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: postgres
       PGDATA: /var/lib/postgresql/${POSTGRES_VERSION:-18}/docker
+      TZ: ${TZ:-UTC}
+    secrets: [postgres_password]
     ports:
       - target: 5432
         published: "5432"
@@ -22,57 +17,637 @@ services:
     volumes:
       - "${POSTGRES_DATA_DIR:-pgdata}:/var/lib/postgresql"
     healthcheck:
-      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d postgres']
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s
       timeout: 5s
       retries: 15
 
-  pgbackups:
-    image: prodrigestivill/postgres-backup-local:${POSTGRES_VERSION:-18}
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        if [ ! -w /hooks ]; then
-          echo 'Backup reporting is unavailable because /hooks is read-only.' >&2
-          exec /init.sh
-        fi
-        cat > /hooks/report-library-backup <<'HOOK'
-        #!/bin/sh
-        [ "$$1" = post-backup ] || exit 0
-        PGOPTIONS='-c lock_timeout=3s -c statement_timeout=10s' psql -Xqw -1 -v ON_ERROR_STOP=1 -d postgres -v databases="$$POSTGRES_DB" <<'SQL' || echo 'Archive saved; Manager backup status could not be updated.' >&2
-        SELECT format('ALTER DATABASE %I SET davinci_manager.last_backup_utc TO %L', datname,
-                      to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
-        FROM pg_catalog.pg_database
-        WHERE datname = ANY(regexp_split_to_array(:'databases', '[,[:space:]]+'))
-        \gexec
-        SQL
-        HOOK
-        chmod 755 /hooks/report-library-backup
-        exec /init.sh
-    restart: unless-stopped
+  backup-setup:
+    image: postgres:${POSTGRES_VERSION:-18}
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      <<: *postgres-environment
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-postgres}
+      BACKUP_DATABASES: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+    secrets: [postgres_password]
+    volumes:
+      - backup-auth:/auth
+      - backup-requests:/requests
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        #!/bin/sh
+        # Only this job needs the admin password.
+        set -eu
+        umask 077
+        export PGCONNECT_TIMEOUT=5 PGOPTIONS='-c search_path=pg_catalog,pg_temp -c lock_timeout=10s'
+        PGPASSWORD=$$(cat /run/secrets/postgres_password)
+        export PGPASSWORD
+        admin() { psql -XAtqw -v ON_ERROR_STOP=1 "$$@"; }
+
+        case "$$BACKUP_DATABASES" in
+            ''|,*|*,|*,,*|*[!a-zA-Z0-9_,]*) echo 'Invalid backup database list.' >&2; exit 2 ;;
+        esac
+        libraries=$$(printf '%s' "$$BACKUP_DATABASES" | tr ',' ' ')
+        for db in $$libraries; do
+            case "$$(printf '%s' "$$db" | tr '[:upper:]' '[:lower:]')" in postgres|template0|template1|replication|all) echo 'Choose a project library.' >&2; exit 2 ;; esac
+            test "$${#db}" -le 63
+        done
+        chown 10001:10001 /requests
+        chmod 0700 /requests
+        # A mistyped data path can point Compose at a fresh cluster. Never give it
+        # the existing backup login or let it rotate the previous cluster's archives.
+        system_id=$$(admin -d postgres -c 'SELECT system_identifier FROM pg_control_system()')
+        case "$$system_id" in ''|*[!0-9]*) echo 'Cannot identify the PostgreSQL cluster.' >&2; exit 1 ;; esac
+        if [ ! -e /auth/system-id ]; then
+            tmp=$$(mktemp /auth/.system.XXXXXX)
+            printf '%s\n' "$$system_id" > "$$tmp"
+            ln -T -- "$$tmp" /auth/system-id
+            rm -f -- "$$tmp"
+        fi
+        if [ "$$(cat /auth/system-id)" != "$$system_id" ]; then
+            touch /auth/.wrong-cluster
+            echo 'Different PostgreSQL cluster. Check the project and data path. Keep the original backup-auth volume.' >&2
+            exit 1
+        fi
+        rm -f /auth/.wrong-cluster
+        if [ ! -s /auth/password ]; then
+            tmp=$$(mktemp /auth/.new.XXXXXX)
+            od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$$tmp"
+            test "$$(wc -c < "$$tmp")" -eq 64
+            mv "$$tmp" /auth/password
+        fi
+        reader_password=$$(cat /auth/password)
+        export reader_password
+        admin -d postgres <<'SQL' >/dev/null
+        BEGIN;
+        SELECT pg_advisory_xact_lock(912780042);
+        SET LOCAL password_encryption = 'scram-sha-256';
+        SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname='dpm_backup_reader') AS fresh \gset
+        \if :fresh
+        \getenv pw reader_password
+        CREATE ROLE dpm_backup_reader LOGIN PASSWORD :'pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+        COMMENT ON ROLE dpm_backup_reader IS 'DPM backup reader v1';
+        \endif
+        DO $$guard$$
+        BEGIN
+            IF NOT EXISTS (SELECT FROM pg_authid WHERE rolname='dpm_backup_reader'
+                AND shobj_description(oid, 'pg_authid')='DPM backup reader v1'
+                AND rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)) THEN
+                RAISE EXCEPTION 'Existing backup login is incompatible';
+            END IF;
+        END $$guard$$;
+        COMMIT;
+        SQL
+        PGUSER=dpm_backup_reader PGPASSWORD="$$reader_password" PGREQUIREAUTH=scram-sha-256 \
+            psql -XAtqw -d postgres -c 'SELECT 1' >/dev/null
+        unset reader_password
+
+        # Revoke access to deselected libraries.
+        admin -d postgres -v names="$$BACKUP_DATABASES" <<'SQL' >/dev/null
+        SELECT format('REVOKE %I FROM dpm_backup_reader', r.rolname)
+        FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid
+        WHERE m.member='dpm_backup_reader'::regrole AND shobj_description(r.oid,'pg_authid')='DPM backup access v1'
+          AND r.rolname NOT IN (SELECT 'dpm_dump_' || md5(db) FROM unnest(string_to_array(:'names', ',')) db)
+        \gexec
+        SQL
+
+        pending=$$libraries
+        while [ -n "$$pending" ]; do
+            waiting=''
+            for db in $$pending; do
+                exists=$$(admin -d postgres -v lib="$$db" <<'SQL'
+        SELECT EXISTS (SELECT FROM pg_database WHERE datname=:'lib' AND datallowconn AND NOT datistemplate);
+        SQL
+        )
+                if [ "$$exists" != t ]; then waiting="$$waiting $$db"; continue; fi
+                admin -d "$$db" <<'SQL' >/dev/null
+        BEGIN;
+        SELECT pg_advisory_xact_lock(912780041);
+        DO $$setup$$
+        DECLARE
+            reader name := 'dpm_dump_' || md5(current_database());
+        BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname=reader) THEN
+                EXECUTE format('CREATE ROLE %I NOLOGIN', reader);
+                EXECUTE format('COMMENT ON ROLE %I IS %L', reader, 'DPM backup access v1');
+            END IF;
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname=reader AND NOT rolcanlogin
+                AND shobj_description(oid,'pg_authid')='DPM backup access v1') THEN
+                RAISE EXCEPTION 'Conflicting backup role';
+            END IF;
+            EXECUTE format('GRANT %I TO dpm_backup_reader', reader);
+            EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), reader);
+            IF EXISTS (SELECT FROM pg_namespace WHERE nspname='dpm_backup' AND nspowner<>current_user::regrole) THEN
+                RAISE EXCEPTION 'Unexpected backup schema owner';
+            END IF;
+        END $$setup$$;
+        CREATE SCHEMA IF NOT EXISTS dpm_backup;
+        REVOKE ALL ON SCHEMA dpm_backup FROM PUBLIC;
+        SELECT format('REVOKE ALL ON SCHEMA dpm_backup FROM %I', rolname) FROM pg_roles
+        WHERE rolname ~ ('_lib_' || md5(current_database()) || '$$') \gexec
+        CREATE OR REPLACE FUNCTION dpm_backup.prepare() RETURNS void
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$body$$
+        DECLARE
+            reader name := 'dpm_dump_' || md5(current_database());
+            item record;
+        BEGIN
+            FOR item IN SELECT nspname FROM pg_namespace
+                WHERE nspname !~ '^(pg_|information_schema$$|dpm_backup$$)'
+            LOOP
+                EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', item.nspname, reader);
+                EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO %I', item.nspname, reader);
+                EXECUTE format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %I TO %I', item.nspname, reader);
+            END LOOP;
+            FOR item IN SELECT oid FROM pg_largeobject_metadata
+                WHERE NOT EXISTS (SELECT FROM aclexplode(lomacl) a
+                    WHERE a.grantee=reader::regrole AND a.privilege_type='SELECT')
+            LOOP
+                EXECUTE format('GRANT SELECT ON LARGE OBJECT %s TO %I', item.oid, reader);
+            END LOOP;
+        END $$body$$;
+        CREATE OR REPLACE FUNCTION dpm_backup.report_success() RETURNS void
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$body$$
+        BEGIN
+            EXECUTE format('ALTER DATABASE %I SET davinci_manager.last_backup_utc TO %L', current_database(),
+                to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+        END $$body$$;
+        REVOKE ALL ON ALL FUNCTIONS IN SCHEMA dpm_backup FROM PUBLIC;
+        SELECT 'dpm_dump_' || md5(current_database()) AS grant_role \gset
+        GRANT USAGE ON SCHEMA dpm_backup TO :"grant_role";
+        GRANT EXECUTE ON FUNCTION dpm_backup.prepare(), dpm_backup.report_success() TO :"grant_role";
+        COMMIT;
+        SQL
+                printf '%s\n' 'Backup access is ready.'
+            done
+            pending=$$waiting
+            if [ -n "$$pending" ]; then sleep 5; fi
+        done
+    restart: "on-failure:3"
+    security_opt:
+      - no-new-privileges:true
+
+  pgbackups:
+    image: prodrigestivill/postgres-backup-local:${POSTGRES_VERSION:-18}
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        #!/bin/bash
+        # The lock belongs to the job and its children, including an unfinished dump.
+        set -e
+        cat > /backup.sh <<'SCRIPT'
+        #!/bin/bash
+        set -eo pipefail
+        umask 077
+        exec 9>>/status/.backup.lock
+        if [[ $$1 == --inspect || $$1 == --queued ]]; then
+            flock -n 9 || exit 0
+        else
+            flock -w 2 9 || { echo 'A backup is already running.' >&2; exit 75; }
+        fi
+
+        uuid() { tr -d '-' < /proc/sys/kernel/random/uuid; }
+        fingerprint() { TZ=UTC stat -c '%i %s %y' -- "$$1"; }
+        read_store() {
+            [[ -f /backups/.dpm-store && ! -L /backups/.dpm-store ]] &&
+                store=$$(cat /backups/.dpm-store 2>/dev/null) &&
+                [[ "$$store" =~ ^[a-f0-9]{32}$$ ]]
+        }
+        # A different mount or a missing file must not inherit a green status.
+        inspect() {
+            local db=$$1 checked="/status/$$1.checked" file="/backups/last/$$1-checked.backup"
+            local when size location id hash extra saved current digest
+            [[ -s "$$checked" ]] || return 0
+            if read -r when size location id hash extra < "$$checked" &&
+                [[ -n "$$store" && "$$location" == "$$store" && "$$id" =~ ^[a-f0-9]{32}$$ &&
+                   "$$hash" =~ ^[a-f0-9]{64}$$ && -z "$$extra" && -f "$$file" && ! -L "$$file" &&
+                   $$(stat -c %s -- "$$file") == "$$size" ]] &&
+                saved=$$(cat "/status/.$$db.file" 2>/dev/null) && current=$$(TZ=UTC stat -c '%i %s %y %z' -- "$$file"); then
+                [[ "$$current" != "$$saved" ]] || return 0
+                # A link count change updates ctime. Recheck the contents before trusting it.
+                if [[ "$$saved" == "$$(fingerprint "$$file") "* ]] && digest=$$(sha256sum < "$$file") &&
+                    [[ "$${digest%% *}" == "$$hash" ]]; then
+                    printf '%s\n' "$$current" > "/status/.$$db.file"
+                    return 0
+                fi
+            fi
+            touch "/status/$$db.missing"
+            chmod 644 "/status/$$db.missing"
+            rm -f -- "$$checked" "/status/$$db.restore"
+        }
+        [[ "$$POSTGRES_DB" =~ ^[A-Za-z0-9_]{1,63}(,[A-Za-z0-9_]{1,63})*$$ ]] || exit 2
+        IFS=, read -ra databases <<< "$$POSTGRES_DB"
+        declare -A seen folded collisions blocked
+        for db in "$${databases[@]}"; do
+            [[ -z "$${seen[$$db]:-}" ]] || exit 2
+            seen[$$db]=1
+            key=$${db,,}
+            if [[ -n "$${folded[$$key]:-}" ]]; then collisions[$$key]=1; fi
+            folded[$$key]=1
+        done
+        system_id=$$(cat /auth/system-id 2>/dev/null || true)
+        if [[ -f /auth/.wrong-cluster || ! "$$system_id" =~ ^[0-9]{1,20}$$ ||
+              -L /backups/.dpm-system || ( -e /backups/.dpm-system &&
+              ( ! -f /backups/.dpm-system || "$$(cat /backups/.dpm-system)" != "$$system_id" ) ) ]]; then
+            touch /status/.source-conflict
+            [[ $$1 == --inspect ]] && exit 0
+            echo 'Backup source is missing or different. Check backup-setup, the data volume and the backup folder.' >&2
+            exit 1
+        fi
+        rm -f /status/.source-conflict
+        if [[ $$1 == --inspect ]]; then
+            if [[ $$(cat /status/state 2>/dev/null) == running ]]; then echo failed > /status/state; fi
+            read_store || store=''
+            for db in "$${databases[@]}"; do inspect "$$db"; done
+            exit 0
+        fi
+        if [[ $$1 == --queued ]]; then
+            [[ -f /requests/run ]] || exit 0
+            rm -f /requests/run
+        fi
+        finish() {
+            rc=$$?
+            if (( rc != 0 )); then echo failed > /status/state; fi
+        }
+        trap finish EXIT
+        echo running > /status/state
+        chmod 644 /status/state
+        rm -f /status/results
+        for keep in "$$BACKUP_KEEP_DAYS" "$$BACKUP_KEEP_WEEKS" "$$BACKUP_KEEP_MONTHS"; do
+            [[ "$$keep" =~ ^[1-9][0-9]{0,3}$$ ]] || { echo 'Invalid retention. Use 1 to 9999.' >&2; exit 2; }
+        done
+        source /env.sh
+        export PGCONNECT_TIMEOUT=5 PGOPTIONS='-c lock_timeout=5s'
+        # A failed first write (for example a full disk) must not leave a truncated
+        # identity file that blocks this folder after space has been freed.
+        claim() {
+            local file=$$1 value=$$2 temp result=0
+            temp=$$(mktemp /backups/.dpm-id.XXXXXX) || return 1
+            printf '%s\n' "$$value" > "$$temp" && ln -T -- "$$temp" "$$file" || result=1
+            rm -f -- "$$temp" || return 1
+            return "$$result"
+        }
+        if [[ ! -e /backups/.dpm-system ]]; then
+            claim /backups/.dpm-system "$$system_id"
+        fi
+        mkdir -p /backups/{last,daily,weekly,monthly}
+        if [[ ! -e /backups/.dpm-store ]]; then
+            store=$$(uuid)
+            claim /backups/.dpm-store "$$store"
+        fi
+        read_store || { echo 'Cannot identify the backup destination.' >&2; exit 1; }
+        # Probe the actual directories. A Windows share can alias two PostgreSQL names.
+        for dir in last daily weekly monthly; do
+            path="/backups/$$dir"
+            probe=$$(mktemp "$$path/.dpm-case.XXXXXX")
+            insensitive=false
+            if [[ -e "$$path/.DPM-CASE.$${probe##*.}" ]]; then insensitive=true; fi
+            rm -f -- "$$probe"
+            if [[ "$$insensitive" == true ]]; then
+                for db in "$${databases[@]}"; do
+                    if [[ -n "$${collisions[$${db,,}]:-}" ]]; then blocked[$$db]=1; continue; fi
+                    # Also protect aliases left by a previous selection with different casing.
+                    for suffix in latest checked; do
+                        file="$$path/$$db-$$suffix.backup"
+                        if [[ -e "$$file" || -L "$$file" ]]; then
+                            exact=$$(find "$$path" -maxdepth 1 -name "$$db-$$suffix.backup" -print -quit)
+                            if [[ -z "$$exact" ]]; then blocked[$$db]=1; fi
+                        fi
+                    done
+                done
+            fi
+        done
+        read -ra options <<< "$$POSTGRES_EXTRA_OPTS"
+        publish() {
+            local pending="$$2.$$id.new"
+            ln -T -- "$$1" "$$pending" || return 1
+            mv -Tf -- "$$pending" "$$2" || { rm -f -- "$$pending"; return 1; }
+        }
+        # Only receipts in the private status volume authorize rotation. Names alone never do.
+        retire() {
+            local receipt=$$1 dir=$$2 prior saved file
+            [[ -f "$$receipt" && ! -L "$$receipt" ]] || return 0
+            read -r prior saved < "$$receipt" || return 1
+            [[ "$$prior" =~ ^[0-9]+(-[0-9]+)?-[a-f0-9]{32}$$ && -n "$$saved" ]] || return 1
+            file="/backups/$$dir/$$db-$$prior.backup"
+            if [[ -f "$$file" && ! -L "$$file" && $$(fingerprint "$$file") == "$$saved" ]]; then
+                rm -f -- "$$file" || return 1
+            fi
+            rm -f -- "$$receipt"
+        }
+        rotate() {
+            local dir=$$1 period=$$2 age=$$3 keep=$$4 receipt expired next old
+            local ledger="/status/.owned/$$store/$$db/$$dir" suffix="$$2-$$id" file
+            mkdir -p "$$ledger" || return 1
+            file="/backups/$$dir/$$db-$$suffix.backup"
+            receipt="$$ledger/$$period"
+            if [[ "$$dir" == last ]]; then receipt="$$ledger/$$suffix"; fi
+            ln -T -- "$$draft" "$$file" || return 1
+            next=$$(mktemp "$$ledger/.receipt.XXXXXX") || return 1
+            printf '%s %s\n' "$$suffix" "$$(fingerprint "$$file")" > "$$next" || return 1
+            publish "$$file" "/backups/$$dir/$$db-latest.backup" || return 1
+            old="$$next.old"
+            if [[ -f "$$receipt" ]]; then ln -T -- "$$receipt" "$$old" || return 1; fi
+            mv -Tf -- "$$next" "$$receipt" && retire "$$old" "$$dir" || return 1
+            expired=$$(find "$$ledger" -maxdepth 1 -type f -name '[0-9]*' "$$age" "+$$keep" -print) || return 1
+            while IFS= read -r receipt; do
+                [[ -z "$$receipt" ]] || retire "$$receipt" "$$dir" || return 1
+            done <<< "$$expired"
+        }
+        database_id() {
+            psql -XAtqw -v ON_ERROR_STOP=1 -d "$$1" -c 'SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()' 2>/dev/null
+        }
+        backup_one() (
+            local db=$$1 draft="/backups/last/.dpm-$$1.partial" record="" size stamp day week month id hash reason
+            local identity="/backups/.dpm-library-$$1" oid
+            # A name may have been reused for an empty or unrelated database.
+            # Keep every old archive and continue with the other libraries.
+            oid=$$(database_id "$$db") && [[ "$$oid" =~ ^[0-9]+$$ ]] || return 1
+            if [[ -L "$$identity" || ( -e "$$identity" && ( ! -f "$$identity" || "$$(cat "$$identity")" != "$$oid" ) ) ]]; then
+                return 5
+            fi
+            trap 'rm -f -- "$$draft"; [[ -z "$$record" ]] || rm -f -- "$$record"' EXIT
+            if ! reason=$$(psql -Xqw -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -d "$$db" \
+                -c 'SELECT dpm_backup.prepare()' 2>&1); then
+                [[ "$$reason" == *55P03* ]] && return 4
+                return 1
+            fi
+            rm -f -- "$$draft" || return 2
+            # Propagate short writes and bound lock waits without limiting dump duration.
+            if ! reason=$$( (set -o noclobber; pg_dump --lock-wait-timeout=5s -d "$$db" "$${options[@]}" | cat > "$$draft") 2>&1); then
+                [[ "$$reason" == *'lock timeout'* || "$$reason" == *'statement timeout'* ]] && return 4
+                return 2
+            fi
+            pg_restore --exit-on-error --file=/dev/null "$$draft" || return 3
+            [[ "$$(database_id "$$db")" == "$$oid" ]] || return 5
+            size=$$(stat -Lc %s "$$draft") || return 3
+            hash=$$(sha256sum < "$$draft") || return 3
+            id=$$(uuid) || return 3
+            read -r stamp day week month < <(date '+%Y%m%d-%H%M%S %Y%m%d %G%V %Y%m') || return 3
+            record=$$(mktemp /status/.checked.XXXXXX) || return 3
+            printf '%s %s %s %s %s\n' "$$(date +%s)" "$$size" "$$store" "$$id" "$${hash%% *}" > "$$record" &&
+                chmod 644 "$$record" || return 3
+            if [[ ! -e "$$identity" ]]; then claim "$$identity" "$$oid" || return 2; fi
+            rotate last "$$stamp" -mmin "$$KEEP_MINS" && rotate daily "$$day" -mtime "$$KEEP_DAYS" &&
+                rotate weekly "$$week" -mtime "$$KEEP_WEEKS" && rotate monthly "$$month" -mtime "$$KEEP_MONTHS" || return 2
+            publish "$$draft" "/backups/last/$$db-checked.backup" || return 2
+            rm -f -- "$$draft" || return 2
+            TZ=UTC stat -c '%i %s %y %z' "/backups/last/$$db-checked.backup" > "/status/.$$db.file" || return 3
+            mv -Tf -- "$$record" "/status/$$db.checked" || return 3
+            rm -f -- "/status/$$db.missing" || return 3
+            psql -Xqw -v ON_ERROR_STOP=1 -d "$$db" -c 'SELECT dpm_backup.report_success()' >/dev/null ||
+                echo 'Archive checked but desktop status could not be updated.' >&2
+        )
+        report=$$(mktemp /status/.results.XXXXXX)
+        failed=0
+        for db in "$${databases[@]}"; do
+            if [[ -n "$${blocked[$$db]:-}" ]]; then
+                echo 'Backup name conflict. Use distinct library names or a case-sensitive destination.' >&2
+                result=conflict
+                failed=1
+            elif backup_one "$$db"; then
+                result=ok
+            else
+                case $$? in
+                    1) result=access ;;
+                    2) result=dump ;;
+                    4) result=busy ;;
+                    5) result=replaced
+                       echo 'Library identity changed. Keep old archives. Check the original database or use a new backup folder.' >&2 ;;
+                    *) result=check ;;
+                esac
+                failed=1
+            fi
+            printf '%s %s\n' "$$db" "$$result" >> "$$report"
+        done
+        chmod 644 "$$report"
+        mv -Tf -- "$$report" /status/results
+        (( failed == 0 )) || exit 1
+        echo complete > /status/state
+        SCRIPT
+        chmod 755 /backup.sh
+        # Readers can detect a partial Compose update without mounting the backup folder.
+        selection=$$(mktemp /status/.libraries.XXXXXX)
+        printf '%s\n' "$$POSTGRES_DB" > "$$selection"
+        chmod 644 "$$selection"
+        if [[ -f /status/.libraries ]] && ! cmp -s /status/.libraries "$$selection"; then
+            echo pending > /status/state
+            rm -f /status/results
+        fi
+        mv -Tf -- "$$selection" /status/.libraries
+        manual_loop() {
+            while true; do
+                if /backup.sh --inspect; then
+                    touch /status/.heartbeat
+                else
+                    echo 'Cannot check backup status.' >&2
+                    echo failed > /status/state
+                fi
+                if [[ -f /requests/run ]]; then
+                    # The worker holds the lock. Keep reporting liveness during a long dump.
+                    ( /backup.sh --queued || echo 'Manual backup deferred or failed.' >&2 ) &
+                fi
+                sleep 3
+            done
+        }
+        # The image's go-cron can report HTTP 200 for invalid fields. A standalone
+        # Compose installation has no Python preflight, so check the same grammar here.
+        valid_schedule() {
+            [[ -n "$$SCHEDULE" && "$$SCHEDULE" != *$$'\n'* && "$$SCHEDULE" != *$$'\r'* && $${#SCHEDULE} -le 512 ]] || return 1
+            if [[ "$$SCHEDULE" == *@* && ! "$$SCHEDULE" =~ ^@([a-z]+|every\ [^[:space:]]+)$$ ]]; then return 1; fi
+            awk '
+                function number(s, field) {
+                    if (s ~ /^[0-9]+$$/ && length(s) <= 3) return s + 0
+                    s = toupper(s)
+                    if (field == 4 && s in months) return months[s]
+                    if (field == 5 && s in weekdays) return weekdays[s]
+                    return -1
+                }
+                function field_ok(field, low, high,   n,parts,i,count,span,step,range,ends,start,stop,m) {
+                    n = split($$field, parts, ",")
+                    for (i = 1; i <= n; i++) {
+                        count = split(parts[i], span, "/")
+                        if (count < 1 || count > 2 || (count == 2 && (span[2] !~ /^[0-9]+$$/ || length(span[2]) > 6))) return 0
+                        step = count == 2 ? span[2] + 0 : 1
+                        if (step < 1) return 0
+                        if (span[1] ~ /^[*?]$$/) {
+                            if (step == 1) wildcard[field]=1
+                            start=low
+                            stop=high
+                        } else {
+                            range = split(span[1], ends, "-")
+                            if (range < 1 || range > 2) return 0
+                            start = number(ends[1], field)
+                            stop = range == 2 ? number(ends[2], field) : (count == 2 ? high : start)
+                            if (start < low || stop < start || stop > high) return 0
+                        }
+                        if (field == 3 && start < earliest) earliest = start
+                        if (field == 4) for (m = start; m <= stop; m += step)
+                            if (days[m] >= earliest) has_date = 1
+                    }
+                    return 1
+                }
+                NF == 1 && $$1 ~ /^@(yearly|annually|monthly|weekly|daily|midnight|hourly)$$/ { exit 0 }
+                NF == 2 && $$1 == "@every" {
+                    duration=$$2
+                    while (match(duration, /^[0-9]+([.][0-9]+)?(ms|s|m|h)/)) {
+                        part=substr(duration,1,RLENGTH)
+                        seconds += (part+0) * (part~/ms$$/ ? 0.001 : part~/s$$/ ? 1 : part~/m$$/ ? 60 : 3600)
+                        duration=substr(duration,RLENGTH+1)
+                    }
+                    exit !(duration=="" && seconds>0 && seconds<9223372036.854776)
+                }
+                {
+                    split("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC", names)
+                    for (i = 1; i <= 12; i++) months[names[i]] = i
+                    split("SUN MON TUE WED THU FRI SAT", names)
+                    for (i = 1; i <= 7; i++) weekdays[names[i]] = i-1
+                    split("31 29 31 30 31 30 31 31 30 31 30 31", days)
+                    earliest = 31
+                    if (NF != 5 || !field_ok(1,0,59) || !field_ok(2,0,23) || !field_ok(3,1,31) ||
+                        !field_ok(4,1,12) || !field_ok(5,0,6)) exit 1
+                    exit !(has_date || (!wildcard[3] && !wildcard[5]))
+                }
+            ' <<< "$$SCHEDULE"
+        }
+        if ! valid_schedule || [[ ! "$$TZ" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$$ || ! -f "/usr/share/zoneinfo/$$TZ" ]]; then
+            echo 'Invalid BACKUP_SCHEDULE, TZ or no matching date. Manual backups only.' >&2
+            rm -f /status/.schedule
+            touch /status/.no-schedule
+            manual_loop
+            exit 1
+        fi
+        plan=$$(mktemp /status/.schedule.XXXXXX)
+        printf '%s\n%s\n' "$$SCHEDULE" "$$TZ" > "$$plan"
+        chmod 644 "$$plan"
+        mv -Tf -- "$$plan" /status/.schedule
+        rm -f /status/.no-schedule
+        manual_loop &
+        exec /init.sh
+    restart: unless-stopped
+    depends_on:
+      backup-setup:
+        condition: service_started
+    environment:
+      POSTGRES_USER: dpm_backup_reader
+      POSTGRES_PASSWORD_FILE: /auth/password
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+      TZ: ${TZ:-UTC}
       VALIDATE_ON_START: "FALSE"
+      HEALTHCHECK_PORT: "0"
       SCHEDULE: ${BACKUP_SCHEDULE:-30 2 * * *}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
       BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
       BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-6}
-      POSTGRES_EXTRA_OPTS: --blobs --format=custom --quote-all-identifiers
+      POSTGRES_EXTRA_OPTS: --blobs --format=custom --quote-all-identifiers --exclude-schema=dpm_backup
       BACKUP_SUFFIX: .backup
     volumes:
       - "${BACKUP_DIR:-backups}:/backups"
+      - backup-auth:/auth:ro
+      - backup-status:/status
+      - backup-requests:/requests
     healthcheck:
+      test: ["CMD-SHELL", 'test ! -e /status/.source-conflict && test ! -e /status/.no-schedule && test -n "$$(find /status/.heartbeat -mmin -2 -print)" && test "$$(cat /status/state 2>/dev/null)" != failed']
       interval: 10s
       timeout: 5s
       retries: 5
 
+  backup-verify:
+    profiles: [verify]
+    image: postgres:${POSTGRES_VERSION:-18}
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        #!/bin/bash
+        # Isolated restore test.
+        set -euo pipefail
+        umask 077
+        trial() (
+            set -euo pipefail
+            local dir
+            dir=$$(mktemp -d /tmp/dpm-test.XXXXXXXX)
+            chown postgres "$$dir"
+            cleanup() {
+                gosu postgres pg_ctl -D "$$dir/db" -m immediate -w stop >/dev/null 2>&1 || true
+                case "$$dir" in /tmp/dpm-test.????????) rm -rf -- "$$dir" ;; esac
+            }
+            trap cleanup EXIT
+            gosu postgres initdb -D "$$dir/db" -U postgres --no-sync --auth-local=trust --auth-host=reject >/dev/null
+            gosu postgres pg_ctl -D "$$dir/db" -l "$$dir/log" -o "-h '' -k $$dir -F" -w start >/dev/null
+            gosu postgres pg_restore -h "$$dir" -U postgres -d postgres --single-transaction \
+                --exit-on-error --no-owner --no-acl < "$$1"
+            gosu postgres psql -XAtqw -h "$$dir" -U postgres -d postgres -c 'SELECT 1' >/dev/null
+        )
+        finished() {
+            local state
+            state=$$(cat /status/state 2>/dev/null) || return 1
+            [[ "$$state" == complete || "$$state" == failed ]]
+        }
+        declare -A failed_here
+        while sleep 10; do
+            [[ ! -e /status/.source-conflict ]] || continue
+            # The worker may have been recreated before the verifier.
+            names=$$(cat /status/.libraries 2>/dev/null) || names=$$BACKUP_DATABASES
+            [[ "$$names" =~ ^[A-Za-z0-9_]{1,63}(,[A-Za-z0-9_]{1,63})*$$ ]] || continue
+            IFS=, read -ra databases <<< "$$names"
+            for db in "$${databases[@]}"; do
+                [[ "$$db" =~ ^[A-Za-z0-9_]{1,63}$$ ]] || exit 2
+                record="/status/$$db.checked"
+                [[ -s "$$record" ]] && finished || continue
+                stamp=$$(cat "$$record" 2>/dev/null) || continue
+                read -r when size store id hash extra <<< "$$stamp"
+                [[ "$$store" =~ ^[a-f0-9]{32}$$ && "$$id" =~ ^[a-f0-9]{32}$$ &&
+                   "$$hash" =~ ^[a-f0-9]{64}$$ && -z "$$extra" ]] || continue
+                result="/status/$$db.restore"
+                previous=$$(cat "$$result" 2>/dev/null || true)
+                # A restart after increasing tmpfs or memory should retry a failed
+                # archive once. Avoid a tight restore loop on a genuinely damaged file.
+                [[ "$$previous" != "$$stamp restored" ]] || continue
+                if [[ "$$previous" == "$$stamp failed" && "$${failed_here[$$db]:-}" == "$$id" ]]; then continue; fi
+                outcome=failed
+                # Keep the same file open across checksum and restore, even during rotation.
+                file="/backups/last/$$db-checked.backup"
+                export -f trial
+                # A stale mount is retryable. Never cache it as a damaged archive.
+                if [[ "$$(cat /backups/.dpm-store 2>/dev/null)" != "$$store" ]]; then
+                    [[ "$$previous" != "$$stamp location" ]] || continue
+                    outcome=location
+                elif [[ -f "$$file" && ! -L "$$file" ]] &&
+                    bash -ec 'exec 8< "$$1"
+                        sum=$$(sha256sum < /proc/self/fd/8)
+                        [[ "$${sum%% *}" == "$$2" ]]
+                        trial /proc/self/fd/8' _ "$$file" "$$hash" >/dev/null 2>&1; then
+                    outcome=restored
+                fi
+                if [[ "$$(cat "$$record" 2>/dev/null)" == "$$stamp" ]] && finished; then
+                    tmp=$$(mktemp /status/.trial.XXXXXX)
+                    printf '%s %s\n' "$$stamp" "$$outcome" > "$$tmp"
+                    chmod 644 "$$tmp"
+                    mv "$$tmp" "$$result"
+                    if [[ "$$outcome" == failed ]]; then failed_here[$$db]=$$id; fi
+                    echo "Archive restore test: $$outcome"
+                fi
+            done
+        done
+    environment:
+      BACKUP_DATABASES: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+    network_mode: none
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=${RESTORE_TMP_SIZE:-1g},mode=1777
+    mem_limit: ${RESTORE_MEMORY:-1536m}
+    volumes:
+      - "${BACKUP_DIR:-backups}:/backups:ro"
+      - backup-status:/status
+    restart: unless-stopped
+
   pgadmin-config:
+    profiles: [pgadmin]
     image: python:3.13-slim
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -81,19 +656,31 @@ services:
     entrypoint: ["python3", "-c"]
     command:
       - |
-        import json, os
+        """Write the PostgreSQL connection preset imported on pgAdmin's first start."""
+
+        import json
+        import os
         from pathlib import Path
-        server = dict(Name="DaVinci Resolve", Group="Servers", Host="postgres",
-                      Port=5432, Username=os.environ["POSTGRES_USER"],
-                      MaintenanceDB="postgres", SSLMode="prefer")
-        target = Path("/config/servers.json")
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"Servers": {"1": server}}), encoding="utf-8")
+
+
+        config = Path("/config/servers.json")
+        server = {
+            "Name": "DaVinci Resolve",
+            "Group": "Servers",
+            "Port": 5432,
+            "Username": os.environ["POSTGRES_USER"],
+            "Host": "postgres",
+            "SSLMode": "prefer",
+            "MaintenanceDB": "postgres",
+        }
+        temporary = config.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"Servers": {"1": server}}, indent=2), encoding="utf-8")
         temporary.chmod(0o644)
-        temporary.replace(target)
+        temporary.replace(config)
 
   pgadmin:
-    image: dpage/pgadmin4
+    profiles: [pgadmin]
+    image: dpage/pgadmin4:9.20.0@sha256:be5b963a2c81bef2aef121e88d0258842b9594f096d83eb95ab6b11f071e1077
     restart: unless-stopped
     depends_on:
       postgres:
@@ -101,27 +688,17 @@ services:
       pgadmin-config:
         condition: service_completed_successfully
     environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:?Set PGADMIN_DEFAULT_EMAIL}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?Set PGADMIN_DEFAULT_PASSWORD}
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-}
+      PGADMIN_DEFAULT_PASSWORD_FILE: /run/secrets/pgadmin_default_password
       PGADMIN_SERVER_JSON_FILE: /pgadmin4-config/servers.json
+    secrets: [pgadmin_default_password]
     ports:
       - target: 80
         published: "${PGADMIN_PORT:-3001}"
-        host_ip: ${PGADMIN_BIND_IP:-${POSTGRES_BIND_IP:-127.0.0.1}}
+        host_ip: ${PGADMIN_BIND_IP:-127.0.0.1}
     volumes:
       - pgadmin-config:/pgadmin4-config:ro
       - pgadmin:/var/lib/pgadmin
-      - "${BACKUP_DIR:-backups}:/backups:ro"
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        account="$$(printf '%s' "$${PGADMIN_DEFAULT_EMAIL}" | tr '@' '_')"
-        storage="/var/lib/pgadmin/storage/$$account"
-        mkdir -p "$$storage"
-        if [ ! -e "$$storage/backups" ] && [ ! -L "$$storage/backups" ]; then
-          ln -s /backups "$$storage/backups"
-        fi
-        exec /entrypoint.sh
     healthcheck:
       test: ["CMD", "/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/misc/ping', timeout=4).close()"]
       interval: 10s
@@ -130,7 +707,38 @@ services:
       retries: 8
 
 volumes:
-  pgdata:
-  backups:
   pgadmin-config:
   pgadmin:
+  backup-auth:
+  backup-status:
+  backup-requests:
+  pgdata:
+  backups:
+
+secrets:
+  postgres_password:
+    environment: POSTGRES_PASSWORD
+  pgadmin_default_password:
+    environment: PGADMIN_DEFAULT_PASSWORD
+
+# MIT License
+
+# Copyright (c) 2022 Elliot Matson
+
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.

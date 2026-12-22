@@ -2,6 +2,23 @@ name: Stack Healthcheck
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - '*.yml'
+      - 'panel/**'
+      - 'deployment/**'
+      - 'replication/**'
+      - 'recovery/**'
+      - 'pgadmin-config-creator/**'
+      - 'tests/**'
+      - 'scripts/desktop.py'
+      - 'scripts/compose.py'
+      - '.github/workflows/stack-healthcheck.yml'
 
 permissions:
   contents: read
@@ -9,30 +26,57 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         postgres: [16, 17, 18]
     env:
+      COMPOSE_PROFILES: pgadmin,verify
       POSTGRES_VERSION: ${{ matrix.postgres }}
-      POSTGRES_PASSWORD: ci-only-project-server
       PGADMIN_DEFAULT_EMAIL: admin@admin.com
-      PGADMIN_DEFAULT_PASSWORD: ci-only-admin-console
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
+      - name: Check replication and manual failover in isolation
+        run: python3 tests/replication.py "$POSTGRES_VERSION"
+      - name: Verify the return, backups and a second manual switch
+        if: matrix.postgres == 16
+        run: python3 tests/standby_control.py
+      - name: Verify backups with a missing library
+        if: matrix.postgres == 18
+        run: python3 tests/backup_isolation.py
+      - name: Rehearse offline recovery
+        run: python3 tests/recovery.py "$POSTGRES_VERSION"
+      - name: Create temporary credentials
+        run: |
+          for name in POSTGRES_PASSWORD PGADMIN_DEFAULT_PASSWORD PANEL_ADMIN_PASSWORD; do
+            secret=$(openssl rand -hex 32)
+            echo "::add-mask::$secret"
+            echo "$name=$secret" >> "$GITHUB_ENV"
+          done
       - name: Start the stack
-        run: docker compose up -d --build --wait --wait-timeout 180
+        run: |
+          docker compose up -d --build --wait --wait-timeout 180 postgres pgadmin
+          docker compose up -d pgbackups backup-verify
       - name: Check PostgreSQL, pgAdmin and backup
         run: |
           test "$(docker compose exec -T postgres psql -U postgres -d database -Atc 'SHOW server_version_num;' | cut -c 1-2)" = "$POSTGRES_VERSION"
           curl --retry 15 --retry-delay 2 --retry-connrefused --fail --silent --show-error http://127.0.0.1:3001/misc/ping
           docker compose exec -T postgres createdb -U postgres studio
           docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d studio -c 'CREATE TABLE project_fixture (value integer); INSERT INTO project_fixture VALUES (42)'
+          test "$(timeout 90 docker wait "$(docker compose ps -aq backup-setup)")" = 0
+          docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d studio -c "SELECT lo_from_bytea(0, decode('010203','hex'))"
           docker compose exec -T pgbackups /backup.sh
+          test "$(docker compose exec -T postgres psql -XAt -U postgres -d studio -c "SELECT has_table_privilege('dpm_backup_reader','project_fixture','INSERT')")" = f
+          timeout 150 docker compose exec -T backup-verify bash -ec 'until test -s /status/studio.restore; do sleep 2; done; grep -q " restored$" /status/studio.restore'
+          docker compose cp pgbackups:/backups/last/studio-checked.backup ./fixture.backup
+          docker compose cp ./fixture.backup postgres:/tmp/fixture.backup
           docker compose exec -T postgres createdb -U postgres restore_check
-          docker compose exec -T pgbackups sh -ec 'PGHOST=postgres PGUSER="$POSTGRES_USER" PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --single-transaction -d restore_check /backups/last/studio-latest.backup'
+          docker compose exec -T postgres pg_restore -U postgres --no-owner --no-acl --exit-on-error --single-transaction -d restore_check /tmp/fixture.backup
+          test "$(docker compose exec -T postgres psql -XAt -U postgres -d restore_check -c 'SELECT count(*) FROM pg_largeobject_metadata')" = 1
           test "$(docker compose exec -T postgres psql -XAt -U postgres -d restore_check -c 'TABLE project_fixture')" = 42
           docker compose exec -T postgres psql -XAt -U postgres -d studio -c 'SHOW davinci_manager.last_backup_utc' | grep -Eq '^[0-9]{4}-'
       - name: Print logs on failure

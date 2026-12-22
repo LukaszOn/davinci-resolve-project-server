@@ -20,11 +20,14 @@ case "${1:-}" in
         ;;
     configure)
         umask 077
+        PGPASSWORD=$(cat /run/secrets/postgres_password)
+        export PGPASSWORD
         chmod 0711 "$secrets_dir"
         . /panel/sql/render-layout.sh
-        layout=$(gosu postgres psql -XAtqw -v ON_ERROR_STOP=1 -d postgres -f /panel/sql/registry-layout.sql)
+        as_postgres() { setpriv --reuid=postgres --regid=postgres --init-groups -- "$@"; }
+        layout=$(as_postgres psql -XAtqw -v ON_ERROR_STOP=1 -d postgres -f /panel/sql/registry-layout.sql)
         check_layout "$layout"
-        installed_user=$(render_layout "$layout" /panel/sql/installed-agent.sql | gosu postgres psql -XAtqw -v ON_ERROR_STOP=1 -d postgres)
+        installed_user=$(render_layout "$layout" /panel/sql/installed-agent.sql | as_postgres psql -XAtqw -v ON_ERROR_STOP=1 -d postgres)
         export PANEL_DB_USER="${PANEL_DB_USER:-${installed_user:-resolve_panel_agent}}"
         for name in agent-password session-key; do
             destination="$secrets_dir/$name"
@@ -45,19 +48,19 @@ case "${1:-}" in
             mv "$temporary" "$secrets_dir/agent-user"
         }
         if [ -n "$installed_user" ] && [ "$installed_user" != "$PANEL_DB_USER" ]; then
-            gosu postgres sh /panel/bootstrap.sh register
+            as_postgres sh /panel/bootstrap.sh register
             publish_user
             exit 0
         fi
         # Serve the login page while a fresh stack waits for its first library.
         publish_user
-        exec gosu postgres sh /panel/bootstrap.sh register
+        exec setpriv --reuid=postgres --regid=postgres --init-groups -- sh /panel/bootstrap.sh register
         ;;
     register)
         library=${RESOLVE_LIBRARY:?Set the library name in RESOLVE_LIBRARY}
-        case "$library" in
-            *[!a-zA-Z0-9_]*|postgres|template0|template1)
-                printf '%s\n' 'Use ASCII letters, digits, and underscores in RESOLVE_LIBRARY.' >&2
+        case "$(printf '%s' "$library" | tr '[:upper:]' '[:lower:]')" in
+            *[!a-z0-9_]*|postgres|template0|template1|replication|all)
+                printf '%s\n' 'Choose a non-system library with ASCII letters, digits, and underscores in RESOLVE_LIBRARY.' >&2
                 exit 2
                 ;;
         esac
@@ -70,7 +73,11 @@ SELECT EXISTS (SELECT FROM pg_database WHERE datname = :'library' AND datallowco
 SQL
         }
         printf 'Waiting for library %s. Create it in DaVinci Resolve or restore it from a backup.\n' "$library"
-        while [ "$(library_exists)" != t ]; do sleep 5; done
+        while :; do
+            found=$(library_exists)
+            [ "$found" != t ] || break
+            sleep 5
+        done
 
         exec sh /panel/install-db.sh --managed-volume "$library"
         ;;

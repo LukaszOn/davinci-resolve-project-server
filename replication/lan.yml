@@ -1,0 +1,7 @@
+# Trusted LAN only.
+services:
+  postgres:
+    ports:
+      - target: 5432
+        published: "${POSTGRES_PORT:-5432}"
+        host_ip: ${POSTGRES_LAN_IP:?Set the primary LAN address}

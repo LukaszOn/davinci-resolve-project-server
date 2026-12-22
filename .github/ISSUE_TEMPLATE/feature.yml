@@ -1,0 +1,16 @@
+name: Feature request / Pomysł
+description: Suggest an improvement using fictional examples.
+body:
+  - type: markdown
+    attributes:
+      value: Public issue. Use fictional data only. / Publiczne zgłoszenie. Użyj fikcyjnych danych.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do? / Co chcesz osiągnąć?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What would help? / Co ułatwiłoby pracę?

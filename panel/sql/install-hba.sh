@@ -43,7 +43,7 @@ trap 'exit 1' HUP INT TERM
     psql_call -Aqt -v "registry=${layout}_access" <<'SQL'
 SELECT format('local "%s" +%s scram-sha-256', name, access_role) || chr(10) ||
        format('host "%s" +%s all scram-sha-256', name, access_role)
-FROM :"registry".libraries ORDER BY name;
+FROM :"registry".available_libraries ORDER BY name;
 SQL
     printf 'local all %s,+%s_panel_members reject\nhost all %s,+%s_panel_members all reject\n%s\n' "$logins" "$layout" "$logins" "$layout" "$end"
     awk -v begin="$begin" -v end="$end" -v layout="$layout" -v db="\"$control\"" '

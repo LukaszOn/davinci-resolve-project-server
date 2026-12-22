@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% block title %}{{ tr('Backups') }}{% endblock %}
+{% block body %}
+<div class="workspace">
+  {% include 'rail.html' %}
+  <main class="main">
+    <header class="masthead">
+      <div>
+        <p class="connection">{{ panel_display_name }}</p>
+        <h1>{{ tr('Backups') }}</h1>
+        {% if archives %}<p>{{ tr('The schedule and the button both cover every library listed below.') }}</p>{% endif %}
+      </div>
+      <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="button primary" type="submit" {% if busy %}disabled{% endif %}>{{ tr('Back up now') }}</button>
+      </form>
+    </header>
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+      <div role="status" class="notice {{ category }}">{{ tr(message) }}</div>
+    {% endfor %}
+    <section class="card copies">
+      <div class="copies-head">
+        <h2>{{ tr('Last checked archives') }}</h2>
+        <a class="button secondary small" href="{{ url_for('backups') }}">{{ tr('Refresh') }}</a>
+      </div>
+      <p role="status" class="copy-run {{ state }}"{% if state in ('running', 'queued') %} data-refresh{% endif %}>{{ message }}</p>
+      {% if plan and state not in ('offline', 'unscheduled', 'outdated') %}
+        <p class="schedule">
+          {% if plan.error %}{{ tr('Schedule unavailable. Check pgbackups.') }}
+          {% elif plan.daily %}{{ tr('Every day at {time}', time=plan.daily) }} · {{ plan.zone }}
+          {% else %}{{ tr('Schedule') }} · <code>{{ plan.custom }}</code> · {{ plan.zone }}{% endif %}
+        </p>
+      {% endif %}
+      <ul>
+      {% for item in archives %}
+        <li>
+          <div><strong>{{ item.name }}</strong><small>{{ item.timestamp }}</small></div>
+          <span>{{ item.size }}</span>
+          {% if item.error %}<strong class="archive-state failed">{{ tr(item.error) }}</strong>{% endif %}
+          {% if not item.error or item.state != 'Pending' %}
+            <strong class="archive-state{% if state != 'offline' and item.state in ('Checked', 'Restored') %} good{% endif %}">
+              {% if item.error %}{{ tr('Previous archive') }} · {% endif %}{{ tr(item.state) }}
+            </strong>
+          {% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+      {% if hours %}<p>{{ tr('Overdue after {hours} hours. A read check does not replace a test restore.', hours=hours) }}</p>{% endif %}
+      <p>{{ tr('Keep separate copies of media and team accounts.') }}</p>
+    </section>
+  </main>
+</div>
+{% endblock %}

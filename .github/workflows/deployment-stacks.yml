@@ -2,6 +2,19 @@ name: Deployment stacks
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - '*.yml'
+      - 'panel/**'
+      - 'deployment/**'
+      - 'pgadmin-config-creator/**'
+      - 'tests/**'
+      - '.github/workflows/deployment-stacks.yml'
 
 permissions:
   contents: read
@@ -9,6 +22,7 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -24,18 +38,24 @@ jobs:
             panel: true
             db_user: studio_panel
     env:
+      COMPOSE_PROFILES: pgadmin
       POSTGRES_VERSION: ${{ matrix.postgres }}
-      POSTGRES_PASSWORD: ci-only-project-server
       PGADMIN_DEFAULT_EMAIL: admin@admin.com
-      PGADMIN_DEFAULT_PASSWORD: ci-only-admin-console
-      PANEL_ADMIN_PASSWORD: ci-only-panel-admin-password-for-tests
       PANEL_DB_USER: ${{ matrix.db_user }}
       PANEL_BUILD_CONTEXT: ${{ github.workspace }}/panel
       RESOLVE_LIBRARY: deployment_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
+      - name: Create temporary credentials
+        run: |
+          for name in POSTGRES_PASSWORD PGADMIN_DEFAULT_PASSWORD PANEL_ADMIN_PASSWORD; do
+            secret=$(openssl rand -hex 32)
+            echo "::add-mask::$secret"
+            echo "$name=$secret" >> "$GITHUB_ENV"
+          done
       - name: Prepare a single Compose file
         run: |
           mkdir "$RUNNER_TEMP/deployment-test"
@@ -45,7 +65,12 @@ jobs:
       - name: Deploy with Docker Compose
         working-directory: ${{ runner.temp }}/deployment-test
         run: |
-          docker compose up -d --wait --wait-timeout 240
+          python3 "$GITHUB_WORKSPACE/scripts/doctor.py"
+          docker compose up -d --wait --wait-timeout 240 postgres pgadmin
+          docker compose up -d pgbackups
+          if [ "${{ matrix.panel }}" = true ]; then
+            docker compose up -d panel-setup resolve-panel
+          fi
       - name: Verify first library and its backup
         working-directory: ${{ runner.temp }}/deployment-test
         run: |
@@ -56,8 +81,34 @@ jobs:
           fi
           docker compose exec -T postgres createdb -U postgres "$RESOLVE_LIBRARY"
           docker compose exec -T postgres psql -X -U postgres -d "$RESOLVE_LIBRARY" -v ON_ERROR_STOP=1 -c 'CREATE TABLE project_fixture (value integer); INSERT INTO project_fixture VALUES (42);'
+          if [ "${{ matrix.panel }}" = true ]; then
+            curl --retry 30 --retry-delay 2 --fail --silent --show-error http://127.0.0.1:3012/readyz
+          fi
+          test "$(timeout 120 docker wait "$(docker compose ps -aq backup-setup)")" = 0
           docker compose exec -T pgbackups /backup.sh
-          docker compose exec -T pgbackups sh -ec 'archive=$(find /backups/last -type f -name "deployment_test-*.backup" | head -n 1); test -n "$archive"; pg_restore --list "$archive" | grep project_fixture'
+          docker compose exec -T pgbackups sh -ec 'test "$(cat /status/state)" = complete'
+          docker compose cp pgbackups:/backups/last/deployment_test-checked.backup ./fixture.backup
+      - name: Restore into a new server and reconnect the panel
+        working-directory: ${{ runner.temp }}/deployment-test
+        run: |
+          export POSTGRES_BIND_IP=127.0.0.2 PANEL_PORT=3112
+          restore() { docker compose -p recovered "$@"; }
+          restore up -d --wait postgres
+          restore cp ./fixture.backup postgres:/tmp/fixture.backup
+          restore exec -T postgres createdb -U postgres "$RESOLVE_LIBRARY"
+          restore exec -T postgres pg_restore -U postgres -d "$RESOLVE_LIBRARY" --no-owner --no-acl --exit-on-error --single-transaction /tmp/fixture.backup
+          test "$(restore exec -T postgres psql -XAt -U postgres -d "$RESOLVE_LIBRARY" -c 'TABLE project_fixture')" = 42
+          restore up -d pgbackups
+          test "$(timeout 120 docker wait "$(restore ps -aq backup-setup)")" = 0
+          if [ "${{ matrix.panel }}" = true ]; then
+            restore up -d panel-setup resolve-panel
+            curl --retry 45 --retry-delay 2 --retry-all-errors --fail --silent --show-error http://127.0.0.1:3112/readyz
+          fi
+          restore exec -T pgbackups /backup.sh
+      - name: Exercise panel account changes
+        if: matrix.panel
+        working-directory: ${{ runner.temp }}/deployment-test
+        run: python3 "$GITHUB_WORKSPACE/tests/deployment_accounts.py"
       - name: Check automatic panel setup and repeat it
         if: matrix.panel
         working-directory: ${{ runner.temp }}/deployment-test
@@ -65,6 +116,12 @@ jobs:
           curl --retry 30 --retry-delay 2 --fail --silent --show-error http://127.0.0.1:3012/healthz
           test "$(docker compose exec -T postgres psql -XAtw -U postgres -d postgres -c 'SELECT name FROM resolve_access.available_libraries')" = "$RESOLVE_LIBRARY"
           test "$(docker compose exec -T postgres psql -XAtw -U postgres -d postgres -c 'SELECT username FROM resolve_access.panel_service_account')" = "${PANEL_DB_USER:-resolve_panel_agent}"
+          docker compose exec -T resolve-panel sh -ec '
+            test "$(id -u)" = 10001
+            test ! -e /run/secrets/panel_admin_password
+            test -s /run/panel-auth/admin.hash
+            test ! -w /run/panel-auth/admin.hash
+          '
           before=$(docker compose exec -T resolve-panel sha256sum /run/resolve-panel/session-key /run/resolve-panel/agent-password)
           docker compose start panel-setup
           test "$(docker wait "$(docker compose ps -aq panel-setup)")" = 0

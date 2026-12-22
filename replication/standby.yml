@@ -1,0 +1,44 @@
+# Separate standby host only.
+services:
+  standby:
+    image: postgres:${POSTGRES_VERSION:?Match the primary major version}
+    environment:
+      PRIMARY_VPN_IP: ${PRIMARY_VPN_IP:?Set the primary private IPv4 address}
+      PRIMARY_PORT: ${PRIMARY_PORT:-5432}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      EMERGENCY_LOGIN: ${EMERGENCY_LOGIN:-}
+      RESOLVE_LIBRARY: ${RESOLVE_LIBRARY:-}
+      PGDATA: /var/lib/postgresql/replica/db
+    secrets: [replication_password]
+    volumes:
+      - replica-store:/var/lib/postgresql/replica
+      - ./promote.sh:/opt/replication/promote.sh:ro
+      - ./status.sh:/opt/replication/status.sh:ro
+      - ./standby.sh:/opt/replication/standby.sh:ro
+      - ./check.sh:/opt/replication/check.sh:ro
+    tmpfs:
+      - /run/replication:mode=0700
+    entrypoint: ["/bin/bash", "/opt/replication/standby.sh"]
+    command: ["serve"]
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          gosu postgres psql -XAtqw -U "$${POSTGRES_USER}" -d postgres
+          -c "SELECT pg_is_in_recovery() AND NOT pg_is_wal_replay_paused()
+          AND EXISTS (SELECT FROM pg_stat_wal_receiver WHERE status='streaming' AND slot_name='dpm_standby'
+          AND last_msg_receipt_time > now() - interval '90 seconds')" | grep -qx t
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  replica-store:
+secrets:
+  replication_password:
+    environment: REPLICATION_PASSWORD

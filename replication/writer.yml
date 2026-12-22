@@ -1,0 +1,34 @@
+# Reuse the standby project after manual promotion only.
+services:
+  standby:
+    image: postgres:${POSTGRES_VERSION:?Match the standby version}
+    environment:
+      PGDATA: /var/lib/postgresql/replica/db
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      EMERGENCY_LOGIN: ${EMERGENCY_LOGIN:?Set a dedicated existing editor login}
+      RESOLVE_LIBRARY: ${RESOLVE_LIBRARY:?Select the library}
+    entrypoint: ["/bin/bash", "/opt/replication/writer.sh"]
+    volumes:
+      - replica-store:/var/lib/postgresql/replica
+      - ./check.sh:/opt/replication/check.sh:ro
+      - ./writer.sh:/opt/replication/writer.sh:ro
+      - ./status.sh:/opt/replication/status.sh:ro
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /run/replication:mode=0700
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          gosu postgres psql -XAtqw -U "$${POSTGRES_USER}" -d postgres
+          -c "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'" | grep -qx t
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  replica-store:

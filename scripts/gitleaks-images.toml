@@ -1,0 +1,19 @@
+# Only for "docker save" archives and their Trivy image metadata in license reports.
+# Keep the Git and source scans unchanged.
+# Public Python signing key fingerprint copied into Docker's image metadata.
+# https://github.com/docker-library/python/blob/master/3.13/slim-trixie/Dockerfile
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Python 3.13 public signing key fingerprint in image metadata"
+condition = "AND"
+paths = [
+    '''(?:^|/)image\.tar!blobs/sha256/[0-9a-f]{64}$''',
+    '''(?:^|/)dist/davinci-project-manager-(web|deployment)\.licenses\.json$''',
+]
+regexTarget = "match"
+regexes = ['''^GPG_KEY[=]7169605F62C751356D054A26A821E680E5FA6305"$''']

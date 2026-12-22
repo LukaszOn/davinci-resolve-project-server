@@ -1,36 +1,87 @@
-name: Publish web panel image
+name: Check or publish a release
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Server release tag to publish, for example v0.2.0
+        description: Existing tag on main (v0.6.0 or v0.6.0-rc.3)
         required: true
+        type: string
+      confirmation:
+        description: Leave blank for checks only. Type PUBLISH followed by a space and the exact tag to publish.
+        default: ""
         type: string
 
 permissions:
   contents: read
-  packages: write
 
-concurrency: publish-web-panel
+concurrency: release-server
 
 jobs:
-  publish:
+  source:
+    if: github.ref == 'refs/heads/main' && github.repository == 'LukaszOn/davinci-resolve-project-server'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        env:
+          TAG: ${{ inputs.release_tag }}
+          CONFIRM: ${{ inputs.confirmation }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          [[ -z "$CONFIRM" || "$CONFIRM" = "PUBLISH $TAG" ]]
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  checks:
+    needs: source
+    uses: ./.github/workflows/lint.yml
+    with:
+      source_sha: ${{ needs.source.outputs.sha }}
+  deploy:
+    needs: source
+    uses: ./.github/workflows/deployment-stacks.yml
+    with:
+      source_sha: ${{ needs.source.outputs.sha }}
+  database:
+    needs: source
+    uses: ./.github/workflows/stack-healthcheck.yml
+    with:
+      source_sha: ${{ needs.source.outputs.sha }}
+  package:
+    needs: [source, checks, deploy, database]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      packages: write
     env:
       IMAGE: ghcr.io/lukaszon/davinci-project-manager-web
       RELEASE_TAG: ${{ inputs.release_tag }}
-      PANEL_ADMIN_PASSWORD: ci-panel
+      SHA: ${{ needs.source.outputs.sha }}
     steps:
-      - name: Check the release tag
-        run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          printf 'IMAGE_VERSION=%s\n' "${RELEASE_TAG#v}" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: refs/tags/${{ inputs.release_tag }}
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - name: Verify the build context
+        run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test -z "$(git status --porcelain)"
+          grep -Fq "$IMAGE:${RELEASE_TAG#v}</Repository>" templates/davinci-project-manager.xml
+          echo "IMAGE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+          echo "DEPLOY=$IMAGE:${RELEASE_TAG#v}-deployment" >> "$GITHUB_ENV"
+          bash scripts/scan.sh
+      - name: Prepare temporary panel password
+        run: |
+          secret=$(openssl rand -hex 32)
+          echo "::add-mask::$secret"
+          echo "PANEL_ADMIN_PASSWORD=$secret" >> "$GITHUB_ENV"
       - name: Build the Unraid image
         run: |
           docker build --pull \
@@ -74,14 +125,61 @@ jobs:
           curl --fail --silent --show-error --location --cookie "$RUNNER_TEMP/cookies" \
             --data-urlencode "csrf=$csrf" --data-urlencode language=pl "$base/language" > "$RUNNER_TEMP/index-pl.html"
           grep -q '<html lang="pl">' "$RUNNER_TEMP/index-pl.html"
-      - name: Publish the tested image to GHCR
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build deployment image and check both images
         run: |
-          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --pull -f panel/Dockerfile.deployment \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SHA" --tag "$DEPLOY" panel
+          mkdir -p "$RUNNER_TEMP/inventory"
+          for variant in web deployment; do
+            image="$IMAGE:$IMAGE_VERSION"
+            if [[ "$variant" = deployment ]]; then image="$DEPLOY"; fi
+            report="$RUNNER_TEMP/inventory/davinci-project-manager-$variant"
+            trivy image --scanners license --format json --output "$report.licenses.json" "$image"
+            trivy image --format cyclonedx --output "$report.cdx.json" "$image"
+            jq -e '.components | length > 0' "$report.cdx.json" >/dev/null
+            jq -e '[.Results[]?.Licenses[]?] | length > 0' "$report.licenses.json" >/dev/null
+            trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 "$image"
+            docker save "$image" -o "$RUNNER_TEMP/image.tar"
+            gitleaks dir --config scripts/gitleaks-images.toml --redact=100 --no-banner --max-archive-depth=3 "$RUNNER_TEMP/image.tar"
+          done
+      - name: Validate standalone package without publishing
+        run: |
+          digest=$(docker image inspect --format '{{.Id}}' "$DEPLOY")
+          python3 scripts/compose.py --release "$SHA" --image-digest "$digest"
+          cp "$RUNNER_TEMP"/inventory/*.json dist/
+          cp panel/THIRD-PARTY-NOTICES.md LICENSE dist/
+          (cd dist && sha256sum *.json THIRD-PARTY-NOTICES.md LICENSE >> SHA256SUMS && sha256sum --check SHA256SUMS)
+          gitleaks dir --config scripts/gitleaks-images.toml --redact=100 --no-banner dist
+          for asset in dist/*.yml; do docker compose -f "$asset" config --quiet; done
+          mv dist "$RUNNER_TEMP/preview"
+      - name: Publish only on explicit confirmation
+        if: inputs.confirmation == format('PUBLISH {0}', inputs.release_tag)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$SHA"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then exit 1; fi
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$IMAGE_VERSION"
-          docker tag "$IMAGE:$IMAGE_VERSION" "$IMAGE:latest"
-          docker push "$IMAGE:latest"
+          docker push "$DEPLOY"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$DEPLOY")
+          python3 scripts/compose.py --release "$SHA" --image-digest "${digest##*@}"
+          cp "$RUNNER_TEMP"/inventory/*.json dist/
+          cp panel/THIRD-PARTY-NOTICES.md LICENSE dist/
+          (cd dist && sha256sum *.json THIRD-PARTY-NOTICES.md LICENSE >> SHA256SUMS && sha256sum --check SHA256SUMS)
+          gitleaks dir --config scripts/gitleaks-images.toml --redact=100 --no-banner dist
+          for asset in dist/*.yml; do docker compose -f "$asset" config --quiet; done
+          docker logout ghcr.io
+          docker pull "$digest"
+          docker pull "$IMAGE:$IMAGE_VERSION"
+          flags=(--generate-notes)
+          if [[ "$RELEASE_TAG" == *-rc.* ]]; then
+            flags=(--draft --prerelease --latest=false --title "$RELEASE_TAG")
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag "${flags[@]}" \
+            dist/davinci-resolve-project-server.yml dist/davinci-resolve-project-server-with-manager.yml dist/SHA256SUMS \
+            dist/*.cdx.json dist/*.licenses.json dist/LICENSE dist/THIRD-PARTY-NOTICES.md
       - name: Print test container logs on failure
         if: failure()
         run: |

@@ -1,4 +1,11 @@
 {% extends 'base.html' %}
+{% macro account_fields() -%}
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="username" value="{{ selected.username }}">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <input type="hidden" name="biblioteka" value="{{ library_filter }}">
+  <input type="hidden" name="q" value="{{ query }}">
+{%- endmacro %}
 {% macro person_avatar(person, size='') -%}
   {% if person.has_avatar %}
     <img class="avatar {{ size }}" src="{{ url_for('member_avatar', username=person.username) }}" alt="" loading="lazy">
@@ -9,7 +16,12 @@
 {% macro password_fields(prefix) -%}
   <label>{{ tr('Custom password') }}<input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" aria-describedby="{{ prefix }}-hint"></label>
   <label>{{ tr('Repeat password') }}<input type="password" name="password_confirmation" minlength="8" maxlength="128" autocomplete="new-password"></label>
-  <small id="{{ prefix }}-hint">{{ tr('Use 8–128 characters. Leave both fields blank to generate a password.') }}</small>
+  {% if prefix == 'update-password' %}
+    <small id="{{ prefix }}-hint">{{ tr('Enter 8–128 characters. The old password will stop working.') }}</small>
+    <label class="checkbox"><input type="checkbox" name="generate_password" value="1"> {{ tr('Generate a new password and show it once') }}</label>
+  {% else %}
+    <small id="{{ prefix }}-hint">{{ tr('Use 8–128 characters. Leave both fields blank to generate a password.') }}</small>
+  {% endif %}
 {%- endmacro %}
 {% macro role_field(current='collaborator') -%}
   <label>{{ tr('Role') }}<select name="account_role" required>
@@ -17,47 +29,24 @@
   </select></label>
   <small>{{ tr('Administrators can manage accounts in the panel. Assign library access separately.') }}</small>
 {%- endmacro %}
+{% macro photo_field(person=none) -%}
+  <div class="photo-field" hidden>
+    <div class="photo-actions">
+      {% if person and person.has_avatar %}{{ person_avatar(person) }}{% endif %}
+      <canvas class="avatar" width="96" height="96" hidden></canvas>
+      <button type="button" class="button small tinted" data-choose>{{ tr('Choose photo') }}</button>
+      <button type="button" class="button small secondary" data-remove hidden>{{ tr('Remove photo') }}</button>
+      <input type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <input type="hidden" name="clear_photo" value="0">
+    </div>
+    <small data-photo-status role="status">{{ tr('JPG, PNG or WebP · Auto-compressed to 128 KB') }}</small>
+  </div>
+{%- endmacro %}
 {% block body %}
+<script src="{{ url_for('static', filename='avatar.js') }}" defer></script>
 <a class="skip" href="#main">{{ tr('Skip to users') }}</a>
 <div class="workspace">
-  <aside class="rail">
-    <a class="brand" href="{{ url_for('index') }}">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <span><strong>{{ panel_display_name }}</strong><small>{{ tr('DaVinci Resolve libraries') }}</small></span>
-    </a>
-    <nav aria-label="{{ tr('Filter users') }}">
-      <a class="rail-link{% if not library_filter %} current{% endif %}" href="{{ url_for('index') }}" {% if not library_filter %}aria-current="page"{% endif %}>
-        <span class="people-icon" aria-hidden="true"></span> {{ tr('Users') }} <span class="rail-count">{{ total }}</span>
-      </a>
-      <h2>{{ tr('Libraries') }}</h2>
-      {% for library in libraries %}
-        <a class="rail-link{% if library_filter == library %} current{% endif %}" href="{{ url_for('index', biblioteka=library) }}" {% if library_filter == library %}aria-current="page"{% endif %}>
-          <span class="library-icon" aria-hidden="true"></span><span class="rail-library">{{ library }}</span><span class="rail-count">{{ counts[library] }}</span>
-        </a>
-      {% else %}
-        <p class="rail-empty">{{ tr('No connected libraries') }}</p>
-      {% endfor %}
-      <form class="library-filter" action="{{ url_for('index') }}" method="get">
-        <label for="library-filter">{{ tr('Libraries') }}</label>
-        <select id="library-filter" name="biblioteka">
-          <option value="">{{ tr('Show everyone') }} ({{ total }})</option>
-          {% for library in libraries %}
-            <option value="{{ library }}"{% if library_filter == library %} selected{% endif %}>{{ library }} ({{ counts[library] }})</option>
-          {% else %}
-            <option disabled>{{ tr('No connected libraries') }}</option>
-          {% endfor %}
-        </select>
-        <button type="submit">{{ tr('Apply') }}</button>
-      </form>
-    </nav>
-    <div class="rail-preferences">
-      {% include 'language.html' %}
-    </div>
-    <form action="{{ url_for('logout') }}" method="post" class="rail-foot">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit"><span aria-hidden="true">↗</span> {{ tr('Sign out') }}</button>
-    </form>
-  </aside>
+  {% include 'rail.html' %}
 
   <main id="main" class="main">
     <header class="masthead">
@@ -72,6 +61,9 @@
     {% for category, message in get_flashed_messages(with_categories=true) %}
       <div role="status" class="notice {{ category }}">{{ tr(message) }}</div>
     {% endfor %}
+    {% if panel_managed_library and panel_managed_library not in libraries %}
+      <div role="alert" class="notice error">{{ tr('The configured library {library} is unavailable. Check the server, data path and panel-setup logs before creating another library.', library=panel_managed_library) }}</div>
+    {% endif %}
 
     <div class="layout">
       <section class="card directory" aria-labelledby="directory-title">
@@ -138,8 +130,7 @@
                   {% elif not direct_access %}<small>{{ tr('Access through a group') if has_access else tr('No access') }}</small>{% endif %}
                 </div>
                 <form method="post" action="{{ url_for('change_person') }}" {% if direct_access %}data-confirm="{{ tr('Remove direct access? Access through {groups} will remain.', groups=groups|join(', ')) if groups else tr('Revoke direct access? Open connections will be closed if this account loses access to the library.') }}"{% endif %}>
-                  <input type="hidden" name="csrf" value="{{ csrf }}">
-                  <input type="hidden" name="username" value="{{ selected.username }}">
+                  {{ account_fields() }}
                   <input type="hidden" name="library" value="{{ library }}">
                   <button type="submit" class="button small {% if direct_access %}secondary{% else %}tinted{% endif %}" name="action" value="{{ 'revoke' if direct_access else 'grant' }}" aria-label="{{ tr('Revoke access to {library}' if direct_access else 'Grant access to {library}', library=library) }}">{{ tr('Revoke') if direct_access else tr('Grant direct') if has_access else tr('Grant') }}</button>
                 </form>
@@ -153,13 +144,10 @@
             <button type="button" class="button secondary small" data-open-dialog="password-person">{{ tr('Change password') }}</button>
             {% if selected.username != session.get('principal') %}
             <form method="post" action="{{ url_for('change_person') }}" {% if selected.enabled %}data-confirm="{{ tr('Lock this account and close its open connections?') }}"{% endif %}>
-              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="username" value="{{ selected.username }}">
+              {{ account_fields() }}
               <button class="button {% if selected.enabled %}danger{% else %}tinted{% endif %} small" type="submit" name="action" value="{{ 'disable' if selected.enabled else 'enable' }}">{{ tr('Lock account') if selected.enabled else tr('Unlock account') }}</button>
             </form>
-            <form method="post" action="{{ url_for('change_person') }}" data-confirm="{{ tr('Delete account {name}? The user will lose access to all libraries. Projects will be kept.', name=selected.label) }}">
-              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="username" value="{{ selected.username }}">
-              <button class="button danger small" type="submit" name="action" value="delete">{{ tr('Delete account') }}</button>
-            </form>
+            <button type="button" class="button danger small" data-open-dialog="delete-person">{{ tr('Delete account') }}</button>
             {% endif %}
           </div>
         {% else %}
@@ -180,8 +168,7 @@
       <small id="login-hint">{{ tr('Start with a lowercase letter. You can add digits and underscores.') }}</small>
       {{ role_field() }}
       {{ password_fields('create-password') }}
-      <label>{{ tr('Profile photo (optional)') }}<input type="file" name="avatar" accept="image/png,image/jpeg"></label>
-      <small>{{ tr('PNG or JPEG, up to 128 KB.') }}</small>
+      {{ photo_field() }}
       {% if libraries %}
         <fieldset><legend>{{ tr('Library access') }}</legend>
           {% for library in libraries %}
@@ -198,7 +185,7 @@
   <form method="post" action="{{ url_for('change_person') }}" class="add-form" enctype="multipart/form-data">
     <header><h2 id="edit-title">{{ tr('Edit account') }}</h2><button class="close" type="button" data-close-dialog aria-label="{{ tr('Close') }}">×</button></header>
     <div class="form-fields">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="username" value="{{ selected.username }}">
+      {{ account_fields() }}
       <label>{{ tr('Display name') }}<input name="label" maxlength="80" value="{{ selected.label }}" required autofocus></label>
       <label>{{ tr('Resolve username') }}<input name="new_username" autocomplete="off" minlength="2" maxlength="31" pattern="[a-z][a-z0-9_]{1,30}" value="{{ selected.username }}" required></label>
       {% if selected.username == session.get('principal') %}
@@ -206,9 +193,7 @@
       {% else %}
         {{ role_field(selected.account_role) }}
       {% endif %}
-      <label>{{ tr('Profile photo') }}<input type="file" name="avatar" accept="image/png,image/jpeg"></label>
-      <small>{{ tr('PNG or JPEG, up to 128 KB.') }}</small>
-      {% if selected.has_avatar %}<label class="checkbox"><input type="checkbox" name="clear_photo" value="1"> {{ tr('Remove photo') }}</label>{% endif %}
+      {{ photo_field(selected) }}
     </div>
     <footer><button type="button" class="button secondary" data-close-dialog>{{ tr('Cancel') }}</button><button class="button primary" name="action" value="edit" type="submit">{{ tr('Save changes') }}</button></footer>
   </form>
@@ -217,11 +202,45 @@
   <form method="post" action="{{ url_for('change_person') }}" class="add-form">
     <header><div><h2 id="password-title">{{ tr('Change password') }}</h2><p id="password-account" class="dialog-account">{{ selected.label }} · {{ selected.username }}</p></div><button class="close" type="button" data-close-dialog aria-label="{{ tr('Close') }}">×</button></header>
     <div class="form-fields">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="username" value="{{ selected.username }}">
+      {{ account_fields() }}
       {{ password_fields('update-password') }}
     </div>
     <footer><button type="button" class="button secondary" data-close-dialog>{{ tr('Cancel') }}</button><button class="button primary" name="action" value="password" type="submit">{{ tr('Save password') }}</button></footer>
   </form>
 </dialog>
+{% if selected.username != session.get('principal') %}
+<dialog id="delete-person" aria-labelledby="delete-title" aria-describedby="delete-impact">
+  <form method="post" action="{{ url_for('change_person') }}" class="add-form">
+    <header><h2 id="delete-title">{{ tr('Delete account') }}</h2><button class="close" type="button" data-close-dialog aria-label="{{ tr('Close') }}">×</button></header>
+    <div class="form-fields">
+      {{ account_fields() }}
+      <p class="dialog-account" id="delete-impact">{{ tr('Delete account {name}? The user will lose access to all libraries. Projects will be kept.', name=selected.label) }}</p>
+      <p class="notice error">{{ tr('Open sessions will close. Ask the person to save their work first.') }}</p>
+      <label>{{ tr('Type {username} to confirm.', username=selected.username) }}
+        <input name="confirm" required pattern="{{ selected.username }}" maxlength="31" autocomplete="off" spellcheck="false" autocapitalize="none" autofocus>
+      </label>
+    </div>
+    <footer><button type="button" class="button secondary" data-close-dialog>{{ tr('Cancel') }}</button><button class="button danger" type="submit" name="action" value="delete">{{ tr('Delete account') }}</button></footer>
+  </form>
+</dialog>
 {% endif %}
+{% endif %}
+<dialog id="photo-editor" aria-labelledby="crop-title" data-invalid="{{ tr('Choose a valid JPG, PNG or WebP image.') }}"
+        data-large="{{ tr('Choose a smaller image (up to 32 MB and 64 MP).') }}"
+        data-failed="{{ tr('Could not prepare the photo. Try a different image.') }}">
+  <div class="add-form">
+    <header><h2 id="crop-title">{{ tr('Crop photo') }}</h2><button class="close" type="button" data-close-dialog aria-label="{{ tr('Close') }}">×</button></header>
+    <div class="form-fields">
+      <canvas tabindex="0" width="384" height="384" aria-label="{{ tr('Drag or use the arrow keys to move the photo.') }}"></canvas>
+      <p>{{ tr('Drag or use the arrow keys to move the photo.') }}</p>
+      <div class="photo-zoom">
+        <label for="photo-scale">{{ tr('Zoom') }}</label>
+        <input id="photo-scale" type="range" min="1" max="4" step="0.05" value="1">
+        <button type="button" class="button small secondary" data-reset>{{ tr('Reset crop') }}</button>
+      </div>
+      <p role="alert" hidden></p>
+    </div>
+    <footer><button type="button" class="button secondary" data-close-dialog>{{ tr('Cancel') }}</button><button type="button" class="button primary" data-apply>{{ tr('Use photo') }}</button></footer>
+  </div>
+</dialog>
 {% endblock %}

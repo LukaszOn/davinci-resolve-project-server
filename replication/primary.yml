@@ -1,0 +1,17 @@
+# New primary only.
+services:
+  postgres:
+    entrypoint: ["/bin/bash", "/opt/replication/primary.sh"]
+    command: ["postgres", "-c", "wal_level=replica", "-c", "wal_keep_size=${WAL_KEEP_SIZE:-256MB}", "-c", "max_slot_wal_keep_size=${SLOT_WAL_LIMIT:-1GB}"]
+    environment:
+      PRIMARY_VPN_IP: ${POSTGRES_BIND_IP:?Set the private IPv4 address of the primary server}
+      STANDBY_VPN_IP: ${STANDBY_VPN_IP:?Set one private source IPv4 address}
+    secrets: [replication_password]
+    volumes:
+      - ./replication/status.sh:/opt/replication/status.sh:ro
+      - ./replication/primary.sh:/opt/replication/primary.sh:ro
+      - ./replication/init-primary.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
+      - ./replication/check.sh:/opt/replication/check.sh:ro
+secrets:
+  replication_password:
+    environment: REPLICATION_PASSWORD

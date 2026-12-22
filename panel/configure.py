@@ -15,10 +15,10 @@ def database(value):
 
 
 def service_user(value):
-    reserved = {'postgres', 'public', 'all', 'replication', 'sameuser', 'samerole', 'samegroup',
+    reserved = {'postgres', 'dpm_backup_reader', 'dpm_replica', 'public', 'all', 'replication', 'sameuser', 'samerole', 'samegroup',
                 'none', 'current_user', 'current_role', 'session_user'}
     if (not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', value) or value in reserved
-            or value.startswith(('pg_', 'resolve_lib_')) or value == 'resolve_panel_members'):
+            or value.startswith(('pg_', 'resolve_lib_', 'dpm_dump_')) or value == 'resolve_panel_members'):
         raise argparse.ArgumentTypeError('Choose an unused service login of 1–63 lowercase ASCII letters, digits, or underscores, starting with a letter.')
     return value
 
@@ -45,6 +45,19 @@ def compose_literal(value):
     return "'" + value.replace('\\', '\\\\').replace("'", "\\'") + "'"
 
 
+def configured_user(path):
+    # Only read this non-secret setting. Never source the rest of the Compose file.
+    if not path.is_file():
+        return None
+    result = None
+    for line in path.read_text(encoding='utf-8-sig').splitlines():
+        key, sep, value = line.partition('=')
+        if sep and key.strip() == 'PANEL_DB_USER':
+            name = value.split('#', 1)[0].strip().strip("'\"")
+            result = service_user(name) if name else None
+    return result
+
+
 def initialize(args):
     if not re.fullmatch(r'[a-zA-Z0-9_.:-]+', args.db_host):
         raise ValueError('Enter a PostgreSQL hostname or single IP address.')
@@ -61,7 +74,8 @@ def initialize(args):
         'PANEL_PORT': args.port,
         'PANEL_SECURE_COOKIE': int(args.https),
         'PANEL_DB_HOST': args.db_host, 'PANEL_DB_PORT': args.db_port, 'PANEL_DB_NAME': args.control_db,
-        'PANEL_DB_USER': args.db_user, 'PANEL_DB_SSLMODE': args.sslmode,
+        'PANEL_DB_USER': args.db_user or configured_user(args.env_file) or 'resolve_panel_agent',
+        'PANEL_DB_SSLMODE': args.sslmode,
         'PANEL_DB_PASSWORD': secrets.token_hex(32), 'PANEL_ADMIN_PASSWORD': secrets.token_hex(32),
         'PANEL_SESSION_KEY': secrets.token_hex(32),
     }
@@ -73,6 +87,8 @@ def initialize(args):
 
 
 def hba(args):
+    if any(name.lower() in {'postgres', 'template0', 'template1', 'all', 'replication'} for name in args.libraries):
+        raise ValueError('Choose a non-system library name.')
     if args.control_db in args.libraries:
         raise ValueError('Use a separate database for the account registry.')
     remote = 'hostssl' if args.ssl else 'host'
@@ -97,9 +113,10 @@ def hba(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Configure the DaVinci Project Manager web panel.')
+    parser = argparse.ArgumentParser(description='Configure the Project Manager for DaVinci Resolve web panel.')
     actions = parser.add_subparsers(required=True)
     init = actions.add_parser('init', help='Create a new .env file with generated passwords.')
+    init.add_argument('--env-file', type=Path, default=Path('.env'), help='Read only PANEL_DB_USER from this file.')
     init.add_argument('--db-host', required=True)
     init.add_argument('--db-port', type=port, default=5432)
     init.add_argument('--control-db', type=database, default='postgres')
@@ -107,7 +124,7 @@ def main():
     init.add_argument('--bind', default='127.0.0.1')
     init.add_argument('--port', type=port, default=3012)
     init.add_argument('--https', action='store_true', help='Connect to the panel over HTTPS.')
-    init.add_argument('--title', default='DaVinci Project Manager')
+    init.add_argument('--title', default='Project Manager for DaVinci Resolve')
     init.add_argument('--project', default='project-library-desk')
     init.add_argument('--output', type=Path, default=Path('.env'))
     init.set_defaults(run=initialize)
@@ -125,14 +142,14 @@ def main():
 
     for command in (init, rules):
         command.add_argument('--db-user', type=service_user,
-                             default=os.environ.get('PANEL_DB_USER') or 'resolve_panel_agent',
+                             default=os.environ.get('PANEL_DB_USER') or (None if command is init else 'resolve_panel_agent'),
                              help='PostgreSQL service account (defaults to PANEL_DB_USER or resolve_panel_agent).')
     args = parser.parse_args()
     try:
         args.run(args)
     except FileExistsError as error:
         parser.exit(2, f'The file already exists. Keep it or choose a different path: {error.filename}\n')
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, argparse.ArgumentTypeError, subprocess.CalledProcessError) as error:
         parser.exit(2, f'{error}\n')
 
 

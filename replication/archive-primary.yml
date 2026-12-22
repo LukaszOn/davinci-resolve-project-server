@@ -1,0 +1,12 @@
+# Use an empty archive per cluster.
+services:
+  postgres:
+    environment:
+      ENABLE_WAL_ARCHIVE: "1"
+    volumes:
+      - type: bind
+        source: ${WAL_ARCHIVE_DIR:?Set a protected archive directory}
+        target: /wal-archive
+        bind:
+          create_host_path: false
+      - ./replication/archive.sh:/opt/replication/archive.sh:ro

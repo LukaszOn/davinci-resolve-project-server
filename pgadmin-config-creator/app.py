@@ -17,4 +17,5 @@ server = {
 }
 temporary = config.with_suffix(".tmp")
 temporary.write_text(json.dumps({"Servers": {"1": server}}, indent=2), encoding="utf-8")
+temporary.chmod(0o644)
 temporary.replace(config)

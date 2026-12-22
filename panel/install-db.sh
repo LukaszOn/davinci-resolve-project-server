@@ -13,7 +13,10 @@ if [ "$#" -eq 0 ]; then
 fi
 for library in "$@"; do
     case "$library" in
-        ''|*[!a-zA-Z0-9_]*|postgres|template0|template1) printf 'Invalid library name: %s\n' "$library" >&2; exit 2 ;;
+        ''|*[!a-zA-Z0-9_]*) printf '%s\n' 'Invalid library name.' >&2; exit 2 ;;
+    esac
+    case "$(printf '%s' "$library" | tr '[:upper:]' '[:lower:]')" in
+        postgres|template0|template1|replication|all) echo 'Choose a non-system library name.' >&2; exit 2 ;;
     esac
     if [ "${#library}" -gt 63 ]; then printf 'The library name is too long.\n' >&2; exit 2; fi
 done
@@ -83,7 +86,7 @@ check_layout "$layout"
 installed_user=$(installed_agent)
 agent=${PANEL_DB_USER:-${installed_user:-${user_from_file:-resolve_panel_agent}}}
 case "$agent" in
-    ''|[!a-z]*|*[!a-z0-9_]*|pg_*|"${layout}_panel_members"|"${layout}_lib_"*|postgres|public|all|replication|sameuser|samerole|samegroup|none|current_user|current_role|session_user)
+    ''|[!a-z]*|*[!a-z0-9_]*|pg_*|dpm_backup_reader|dpm_replica|dpm_dump_*|"${layout}_panel_members"|"${layout}_lib_"*|postgres|public|all|replication|sameuser|samerole|samegroup|none|current_user|current_role|session_user)
         printf '%s\n' 'PANEL_DB_USER must be a non-reserved lowercase PostgreSQL login (letters, digits, underscores; start with a letter).' >&2
         exit 2 ;;
 esac
@@ -173,6 +176,9 @@ if ! {
     exit 1
 fi
 
+for library in "$@"; do
+    render_layout "$layout" sql/register.sql | as_admin -d "$control" -v "library=$library" -v check_only=1 >/dev/null
+done
 for library in "$@"; do
     render_layout "$layout" sql/library.sql | as_admin -d "$library" >/dev/null
     render_layout "$layout" sql/register.sql | as_admin -d "$control" -v "library=$library" >/dev/null

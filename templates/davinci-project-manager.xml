@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
-  <Name>DaVinci Project Manager</Name>
-  <Repository>ghcr.io/lukaszon/davinci-project-manager-web:latest</Repository>
+  <Name>Project Manager for DaVinci Resolve</Name>
+  <Repository>ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-rc.3</Repository>
   <Registry>https://github.com/LukaszOn/davinci-resolve-project-server/pkgs/container/davinci-project-manager-web</Registry>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Support>https://github.com/LukaszOn/davinci-resolve-project-server/issues</Support>
   <Project>https://github.com/LukaszOn/davinci-resolve-project-server</Project>
   <Overview>Manage user access to DaVinci Resolve network project libraries from a web browser.</Overview>
-  <Description>Assign library access, create user logins, reset passwords, and lock accounts. Connects to an existing PostgreSQL server with the DaVinci Project Manager access module installed. The interface is available in English and Polish.</Description>
+  <Description>Assign library access, create user logins, reset passwords, and lock accounts. Connects to an existing PostgreSQL server with the Project Manager for DaVinci Resolve access module installed. The interface is available in English and Polish.</Description>
   <Category>Tools:Utilities</Category>
   <Icon>https://raw.githubusercontent.com/LukaszOn/davinci-resolve-project-server/main/templates/davinci-project-manager.png</Icon>
   <TemplateURL>https://raw.githubusercontent.com/LukaszOn/davinci-resolve-project-server/main/templates/davinci-project-manager.xml</TemplateURL>

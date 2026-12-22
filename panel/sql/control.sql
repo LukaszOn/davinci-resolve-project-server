@@ -108,7 +108,7 @@ SELECT p.username, p.label, r.rolcanlogin AS enabled,
            SELECT l.name FROM resolve_access.available_libraries l
            WHERE pg_has_role(r.oid, l.access_role, 'MEMBER') ORDER BY l.name
        ), '{}'::name[]) AS libraries,
-       p.account_role, p.avatar IS NOT NULL AS has_avatar
+       p.account_role, p.avatar IS NOT NULL AS has_avatar, p.xmin::text AS member_revision
 FROM resolve_access.people p
 JOIN pg_roles r ON r.oid = p.login_oid AND r.rolname = p.username
 WHERE p.removed_at IS NULL;
@@ -138,6 +138,9 @@ BEGIN
     END IF;
 
     IF action = 'create' THEN
+        IF login_name IN ('admin', 'dpm_backup_reader', 'dpm_replica') OR login_name ~ '^dpm_dump_' THEN
+            RAISE EXCEPTION 'Choose a different username.' USING ERRCODE = 'P0001';
+        END IF;
         IF display_name IS NULL OR length(btrim(display_name)) NOT BETWEEN 1 AND 80 THEN
             RAISE EXCEPTION 'Enter a display name.' USING ERRCODE = 'P0001';
         END IF;
@@ -253,6 +256,9 @@ BEGIN
             RAISE EXCEPTION 'Set this account’s password in the panel before assigning the administrator role.' USING ERRCODE = 'P0001';
         END IF;
         IF new_login <> login_name THEN
+            IF new_login IN ('admin', 'dpm_backup_reader', 'dpm_replica') OR new_login ~ '^dpm_dump_' THEN
+                RAISE EXCEPTION 'Choose a different username.' USING ERRCODE = 'P0001';
+            END IF;
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = new_login) THEN
                 RAISE EXCEPTION 'This username is already taken.' USING ERRCODE = 'P0001';
             END IF;

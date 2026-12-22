@@ -1,77 +1,99 @@
-x-postgres: &postgres-environment
-  POSTGRES_USER: ${POSTGRES_USER:-postgres}
-  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-  TZ: ${TZ:-UTC}
-
+# Generated from deployment/ by scripts/compose.py
 services:
   postgres:
     image: postgres:${POSTGRES_VERSION:-18}
     restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_DB: ${POSTGRES_DB:-database}
+      PGDATA: /var/lib/postgresql/${POSTGRES_VERSION:-18}/docker
+      TZ: ${TZ:-UTC}
+    secrets: [postgres_password]
     ports:
       - target: 5432
         published: "5432"
         host_ip: ${POSTGRES_BIND_IP:-127.0.0.1}
-        protocol: tcp
-    environment:
-      <<: *postgres-environment
-      POSTGRES_DB: ${POSTGRES_DB:-database}
-      PGDATA: /var/lib/postgresql/${POSTGRES_VERSION:-18}/docker
     volumes:
-      - type: bind
-        source: ${POSTGRES_DATA_DIR:-./data/postgres-${POSTGRES_VERSION:-18}}
-        target: /var/lib/postgresql
+      - "${POSTGRES_DATA_DIR:-./data/postgres-${POSTGRES_VERSION:-18}}:/var/lib/postgresql"
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s
       timeout: 5s
       retries: 15
 
-  pgbackups:
-    image: prodrigestivill/postgres-backup-local:${POSTGRES_VERSION:-18}
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        if [ ! -w /hooks ]; then
-          echo 'Backup reporting is unavailable because /hooks is read-only.' >&2
-          exec /init.sh
-        fi
-        cat > /hooks/report-library-backup <<'HOOK'
-        #!/bin/sh
-        [ "$$1" = post-backup ] || exit 0
-        PGOPTIONS='-c lock_timeout=3s -c statement_timeout=10s' psql -Xqw -1 -v ON_ERROR_STOP=1 -d postgres -v databases="$$POSTGRES_DB" <<'SQL' || echo 'Archive saved; Manager backup status could not be updated.' >&2
-        SELECT format('ALTER DATABASE %I SET davinci_manager.last_backup_utc TO %L', datname,
-                      to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
-        FROM pg_catalog.pg_database
-        WHERE datname = ANY(regexp_split_to_array(:'databases', '[,[:space:]]+'))
-        \gexec
-        SQL
-        HOOK
-        chmod 755 /hooks/report-library-backup
-        exec /init.sh
-    restart: unless-stopped
+  backup-setup:
+    image: postgres:${POSTGRES_VERSION:-18}
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      <<: *postgres-environment
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-postgres}
+      BACKUP_DATABASES: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+    secrets: [postgres_password]
+    volumes:
+      - backup-auth:/auth
+      - backup-requests:/requests
+    entrypoint: ["/bin/sh", "/provision.sh"]
+    configs: [provision.sh]
+    restart: "on-failure:3"
+    security_opt:
+      - no-new-privileges:true
+
+  pgbackups:
+    image: prodrigestivill/postgres-backup-local:${POSTGRES_VERSION:-18}
+    command: ["/bin/bash", "/scheduler.sh"]
+    configs: [scheduler.sh]
+    restart: unless-stopped
+    depends_on:
+      backup-setup:
+        condition: service_started
+    environment:
+      POSTGRES_USER: dpm_backup_reader
+      POSTGRES_PASSWORD_FILE: /auth/password
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+      TZ: ${TZ:-UTC}
       VALIDATE_ON_START: "FALSE"
+      HEALTHCHECK_PORT: "0"
       SCHEDULE: ${BACKUP_SCHEDULE:-30 2 * * *}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
       BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
       BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-6}
-      POSTGRES_EXTRA_OPTS: --blobs --format=custom --quote-all-identifiers
+      POSTGRES_EXTRA_OPTS: --blobs --format=custom --quote-all-identifiers --exclude-schema=dpm_backup
       BACKUP_SUFFIX: .backup
     volumes:
       - "${BACKUP_DIR:-./backups}:/backups"
+      - backup-auth:/auth:ro
+      - backup-status:/status
+      - backup-requests:/requests
     healthcheck:
+      test: ["CMD-SHELL", 'test ! -e /status/.source-conflict && test ! -e /status/.no-schedule && test -n "$$(find /status/.heartbeat -mmin -2 -print)" && test "$$(cat /status/state 2>/dev/null)" != failed']
       interval: 10s
       timeout: 5s
       retries: 5
 
+  backup-verify:
+    profiles: [verify]
+    image: postgres:${POSTGRES_VERSION:-18}
+    entrypoint: ["/bin/bash", "/verify.sh"]
+    configs: [verify.sh]
+    environment:
+      BACKUP_DATABASES: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
+    network_mode: none
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=${RESTORE_TMP_SIZE:-1g},mode=1777
+    mem_limit: ${RESTORE_MEMORY:-1536m}
+    volumes:
+      - "${BACKUP_DIR:-./backups}:/backups:ro"
+      - backup-status:/status
+    restart: unless-stopped
+
   pgadmin-config:
+    profiles: [pgadmin]
     build: ./pgadmin-config-creator
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -79,7 +101,8 @@ services:
       - pgadmin-config:/config
 
   pgadmin:
-    image: dpage/pgadmin4
+    profiles: [pgadmin]
+    image: dpage/pgadmin4:9.20.0@sha256:be5b963a2c81bef2aef121e88d0258842b9594f096d83eb95ab6b11f071e1077
     restart: unless-stopped
     depends_on:
       postgres:
@@ -87,28 +110,17 @@ services:
       pgadmin-config:
         condition: service_completed_successfully
     environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:?Set PGADMIN_DEFAULT_EMAIL in .env}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?Set PGADMIN_DEFAULT_PASSWORD in .env}
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-}
+      PGADMIN_DEFAULT_PASSWORD_FILE: /run/secrets/pgadmin_default_password
       PGADMIN_SERVER_JSON_FILE: /pgadmin4-config/servers.json
+    secrets: [pgadmin_default_password]
     ports:
       - target: 80
         published: "${PGADMIN_PORT:-3001}"
         host_ip: ${PGADMIN_BIND_IP:-127.0.0.1}
-        protocol: tcp
     volumes:
       - pgadmin-config:/pgadmin4-config:ro
       - pgadmin:/var/lib/pgadmin
-      - "${BACKUP_DIR:-./backups}:/backups:ro"
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        account="$$(printf '%s' "$${PGADMIN_DEFAULT_EMAIL}" | tr '@' '_')"
-        storage="/var/lib/pgadmin/storage/$$account"
-        mkdir -p "$$storage"
-        if [ ! -e "$$storage/backups" ] && [ ! -L "$$storage/backups" ]; then
-          ln -s /backups "$$storage/backups"
-        fi
-        exec /entrypoint.sh
     healthcheck:
       test: ["CMD", "/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/misc/ping', timeout=4).close()"]
       interval: 10s
@@ -119,3 +131,20 @@ services:
 volumes:
   pgadmin-config:
   pgadmin:
+  backup-auth:
+  backup-status:
+  backup-requests:
+
+secrets:
+  postgres_password:
+    environment: POSTGRES_PASSWORD
+  pgadmin_default_password:
+    environment: PGADMIN_DEFAULT_PASSWORD
+
+configs:
+  provision.sh:
+    file: ./deployment/provision.sh
+  scheduler.sh:
+    file: ./deployment/scheduler.sh
+  verify.sh:
+    file: ./deployment/verify.sh

@@ -6,10 +6,13 @@
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span><strong>{{ panel_display_name }}</strong><small>{{ tr('DaVinci Resolve libraries') }}</small></span></div>
     <h1>{{ tr('Sign in to the panel') }}</h1>
     <p>{{ tr('Use admin with the password set during installation, or sign in with your own administrator account.') }}</p>
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+      <div role="status" class="notice {{ category }}">{{ tr(message) }}</div>
+    {% endfor %}
     {% if error %}<div class="notice error" role="alert">{{ tr(error) }}</div>{% endif %}
     <form method="post" class="single-form">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label>{{ tr('Administrator username') }}<input name="username" autocomplete="username" maxlength="31" autocapitalize="none"></label>
+      <label>{{ tr('Administrator username') }}<input name="username" required autocomplete="username" maxlength="31" autocapitalize="none"></label>
       <label>{{ tr('Password') }}<input name="password" type="password" required autocomplete="current-password" autofocus></label>
       <button type="submit" class="button primary">{{ tr('Sign in') }}</button>
     </form>

@@ -1,0 +1,29 @@
+# Isolated recovery host only.
+services:
+  postgres:
+    image: ${RECOVERED_IMAGE:?Set the verified local image ID}
+    pull_policy: never
+    environment:
+      RECOVERED_VOLUME: ${RECOVERED_VOLUME:?Set the verified recovered volume}
+      RECOVERED_IMAGE: ${RECOVERED_IMAGE:?Set the verified local image ID}
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        marker=/var/lib/postgresql/.dpm-recovery
+        [[ "$$RECOVERED_VOLUME" =~ ^resolve-recovered-[a-f0-9]{20}$$ &&
+           -s "$$PGDATA/PG_VERSION" && "$$(cat "$$PGDATA/PG_VERSION")" == "$$PG_MAJOR" ]] ||
+            { echo 'Expected a recovered volume and matching PostgreSQL version.' >&2; exit 1; }
+        # Older recovery sets did not have a completion marker.
+        if [[ -e "$$marker" && "$$(cat "$$marker")" != "$$RECOVERED_VOLUME $$RECOVERED_IMAGE $$PG_MAJOR $$POSTGRES_USER" ]]; then
+            echo 'Unverified restore or mismatched settings. Keep the original data.' >&2
+            exit 1
+        fi
+        exec docker-entrypoint.sh postgres
+    command: []
+    volumes:
+      - pgdata:/var/lib/postgresql
+volumes:
+  pgdata:
+    external: true
+    name: ${RECOVERED_VOLUME:?Set the verified recovered volume}
