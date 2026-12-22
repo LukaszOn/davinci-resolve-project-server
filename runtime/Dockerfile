@@ -31,7 +31,10 @@ RUN apt-get source libxml2=2.12.7+dfsg+really2.9.14-2.1+deb13u3 && \
 FROM ${POSTGRES_IMAGE}
 RUN --mount=type=bind,from=xml,source=/libxml2.deb,target=/tmp/libxml2.deb \
     test "$(dpkg-query -W -f='${Version}' libxml2)" = '2.12.7+dfsg+really2.9.14-2.1+deb13u3' && \
-    dpkg -i /tmp/libxml2.deb
+    dpkg -i /tmp/libxml2.deb && \
+    # The upstream package reuses the same date and length for the new checksum list.
+    # Give both files a distinct mtime so Docker's layer export includes both changes.
+    touch /var/lib/dpkg/info/libxml2:*.md5sums /usr/lib/*/libxml2.so.2.9.14
 COPY --from=tools /licenses/ /usr/share/doc/project-server/licenses/
 COPY --from=xml /build/fix.patch /usr/share/doc/project-server/CVE-2026-6653.patch
 COPY --from=tools /go/bin/gosu /go/bin/go-cron /usr/local/bin/

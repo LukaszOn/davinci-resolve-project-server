@@ -6,6 +6,10 @@ on:
         description: Server version for new image tags
         required: true
         type: string
+      replace_unreleased:
+        description: To repair unpublished builds only, enter the current index digests for 16, 17 and 18 separated by spaces
+        required: false
+        type: string
 permissions:
   contents: read
   packages: write
@@ -63,20 +67,57 @@ jobs:
             ref="$IMAGE:$GITHUB_SHA-pg$major-${{ matrix.arch }}"
             skopeo copy --retry-times 3 --format v2s2 "docker-archive:$RUNNER_TEMP/pg$major.tar" "docker://$ref"
           done
-  publish:
+  download:
     needs: build
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: bash scripts/scan.sh
+      - name: Check downloads on a clean host before assigning version tags
+        run: |
+          for major in 16 17 18; do
+            ref="$IMAGE:$GITHUB_SHA-pg$major-${{ matrix.arch }}"
+            docker pull "$ref"
+            bash runtime/verify.sh "$ref" "$major"
+          done
+  publish:
+    needs: download
     runs-on: ubuntu-latest
     steps:
-      - name: Publish new multi-platform tags
+      - name: Publish verified multi-platform tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPLACE: ${{ inputs.replace_unreleased }}
         run: |
+          set -o pipefail
           printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if [[ -n "$REPLACE" ]]; then
+            releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+            if grep -Fxq "v$VERSION" <<< "$releases"; then exit 1; fi
+            read -ra previous <<< "$REPLACE"
+            test "${#previous[@]}" = 3
+          fi
           for major in 16 17 18; do
             ref="$IMAGE:$VERSION-pg$major"
-            if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
+            if [[ -n "$REPLACE" ]]; then
+              digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+              [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && "$digest" = "${previous[major-16]}" ]]
+            elif docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
               echo "Refusing to overwrite $ref" >&2
               exit 1
             fi
+          done
+          for major in 16 17 18; do
+            ref="$IMAGE:$VERSION-pg$major"
             docker buildx imagetools create -t "$ref" "$IMAGE:$GITHUB_SHA-pg$major-amd64" "$IMAGE:$GITHUB_SHA-pg$major-arm64"
           done
