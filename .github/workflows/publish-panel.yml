@@ -144,9 +144,15 @@ jobs:
             gitleaks dir --config scripts/gitleaks-images.toml --redact=100 --no-banner --max-archive-depth=3 "$RUNNER_TEMP/image.tar"
           done
       - name: Verify published database and backup runtimes
+        env:
+          # A local Docker archive may omit blobs for the other architecture.
+          TRIVY_IMAGE_SRC: remote
         run: |
+          set -o pipefail
           for major in 16 17 18; do
-            image="$IMAGE:$IMAGE_VERSION-pg$major"
+            digest=$(docker buildx imagetools inspect "$IMAGE:$IMAGE_VERSION-pg$major" --format '{{.Manifest.Digest}}')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            image="$IMAGE@$digest"
             docker buildx imagetools inspect "$image" --raw | jq -e \
               '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]'
             docker pull "$image"
