@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -22,7 +22,7 @@ services:
       retries: 15
 
   backup-setup:
-    image: postgres:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
     depends_on:
       postgres:
         condition: service_healthy
@@ -40,7 +40,7 @@ services:
       - no-new-privileges:true
 
   pgbackups:
-    image: prodrigestivill/postgres-backup-local:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
 @SCHEDULER@
     restart: unless-stopped
     depends_on:
@@ -52,14 +52,11 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
       TZ: ${TZ:-UTC}
-      VALIDATE_ON_START: "FALSE"
-      HEALTHCHECK_PORT: "0"
       SCHEDULE: ${BACKUP_SCHEDULE:-30 2 * * *}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
       BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
       BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-6}
       POSTGRES_EXTRA_OPTS: --blobs --format=custom --quote-all-identifiers --exclude-schema=dpm_backup
-      BACKUP_SUFFIX: .backup
     volumes:
       - "${BACKUP_DIR:-@BACKUPS@}:/backups"
       - backup-auth:/auth:ro
@@ -73,7 +70,7 @@ services:
 
   backup-verify:
     profiles: [verify]
-    image: postgres:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
 @TRIAL@
     environment:
       BACKUP_DATABASES: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}

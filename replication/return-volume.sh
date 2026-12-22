@@ -48,4 +48,4 @@ docker run --rm --network none "${extras[@]}" \
     --mount "type=volume,source=$auth,target=/auth,readonly" \
     --mount "type=bind,source=$prepare,target=/prepare.sh,readonly" \
     -e DPM_RETURN_ID="$project" -e DPM_LIBRARY=@library@ -e DPM_EDITOR=@editor@ \
-    --entrypoint bash "postgres:$major" /prepare.sh --both-fenced --verified-copy
+    --entrypoint bash "ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg$major" /prepare.sh --both-fenced --verified-copy

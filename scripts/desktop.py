@@ -41,8 +41,13 @@ def build(dockerfile):
     return "    build:\n      dockerfile_inline: |\n" + indent(dockerfile, "        ")
 
 
+def database_image():
+    return source("deployment/base.yml.in").split("    image: ", 1)[1].splitlines()[0]
+
+
 def database(scripts):
-    lines = ["FROM postgres:${POSTGRES_VERSION:?Select a PostgreSQL version}",
+    image = replace_once(database_image(), "${POSTGRES_VERSION:-18}", "${POSTGRES_VERSION:?Select a PostgreSQL version}")
+    lines = ["FROM " + image,
              copy("LICENSE", "/usr/share/doc/project-server/LICENSE")]
     for script in ("check.sh", "status.sh", *scripts):
         target = ("/docker-entrypoint-initdb.d/10-replication.sh" if script == "init-primary.sh"
@@ -77,7 +82,7 @@ def receiver(kind):
     names = ("standby.sh", "promote.sh") if kind == "standby" else ("writer.sh",)
     result = []
     for line in lines:
-        if line.startswith("    image: postgres:"):
+        if line.startswith("    image: "):
             result.append(database(names))
         elif not line.startswith("      - ./"):
             result.append(line)
@@ -91,7 +96,7 @@ def primary(base):
     extra = source("replication/primary.yml").split("  postgres:\n", 1)[1]
     command, env = extra.split("    environment:\n", 1)
     env = env.split("    secrets:", 1)[0]
-    base = replace_once(base, "  postgres:\n    image: postgres:${POSTGRES_VERSION:-18}",
+    base = replace_once(base, "  postgres:\n    image: " + database_image(),
                         "  postgres:\n" + database(("primary.sh", "init-primary.sh")) + "\n" + command.rstrip())
     base = replace_once(base, "      POSTGRES_DB: postgres\n", env + "      POSTGRES_DB: postgres\n")
     return replace_once(base, "    secrets: [postgres_password]\n    ports:",

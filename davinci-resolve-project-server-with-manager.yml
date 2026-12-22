@@ -2,7 +2,7 @@
 # Requires panel/.
 services:
   postgres:
-    image: postgres:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -24,7 +24,7 @@ services:
       retries: 15
 
   backup-setup:
-    image: postgres:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
     depends_on:
       postgres:
         condition: service_healthy
@@ -191,7 +191,7 @@ services:
       - no-new-privileges:true
 
   pgbackups:
-    image: prodrigestivill/postgres-backup-local:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
     command:
       - /bin/bash
       - -ec
@@ -280,7 +280,14 @@ services:
         for keep in "$$BACKUP_KEEP_DAYS" "$$BACKUP_KEEP_WEEKS" "$$BACKUP_KEEP_MONTHS"; do
             [[ "$$keep" =~ ^[1-9][0-9]{0,3}$$ ]] || { echo 'Invalid retention. Use 1 to 9999.' >&2; exit 2; }
         done
-        source /env.sh
+        PGPASSWORD=$$(cat "$$POSTGRES_PASSWORD_FILE")
+        [[ -n "$$PGPASSWORD" ]] || { echo 'Missing backup credentials.' >&2; exit 1; }
+        export PGPASSWORD PGHOST="$$POSTGRES_HOST" PGUSER="$$POSTGRES_USER" PGPORT="$${POSTGRES_PORT:-5432}"
+        KEEP_MINS=$${BACKUP_KEEP_MINS:-1440}
+        [[ $$KEEP_MINS =~ ^[0-9]{1,9}$$ ]] || { echo 'Invalid minute retention.' >&2; exit 2; }
+        KEEP_DAYS=$$BACKUP_KEEP_DAYS
+        KEEP_WEEKS=$$((BACKUP_KEEP_WEEKS * 7 + 1))
+        KEEP_MONTHS=$$((BACKUP_KEEP_MONTHS * 31 + 1))
         export PGCONNECT_TIMEOUT=5 PGOPTIONS='-c lock_timeout=5s'
         # A failed first write (for example a full disk) must not leave a truncated
         # identity file that blocks this folder after space has been freed.
@@ -527,7 +534,7 @@ services:
         mv -Tf -- "$$plan" /status/.schedule
         rm -f /status/.no-schedule
         manual_loop &
-        exec /init.sh
+        exec /usr/local/bin/go-cron -s "$$SCHEDULE" -p 0 -- /backup.sh
     restart: unless-stopped
     depends_on:
       backup-setup:
@@ -538,14 +545,11 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${BACKUP_DATABASES:-${RESOLVE_LIBRARY:-studio}}
       TZ: ${TZ:-UTC}
-      VALIDATE_ON_START: "FALSE"
-      HEALTHCHECK_PORT: "0"
       SCHEDULE: ${BACKUP_SCHEDULE:-30 2 * * *}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
       BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
       BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-6}
       POSTGRES_EXTRA_OPTS: --blobs --format=custom --quote-all-identifiers --exclude-schema=dpm_backup
-      BACKUP_SUFFIX: .backup
     volumes:
       - "${BACKUP_DIR:-backups}:/backups"
       - backup-auth:/auth:ro
@@ -559,7 +563,7 @@ services:
 
   backup-verify:
     profiles: [verify]
-    image: postgres:${POSTGRES_VERSION:-18}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:-18}
     entrypoint: ["/bin/bash", "-ec"]
     command:
       - |

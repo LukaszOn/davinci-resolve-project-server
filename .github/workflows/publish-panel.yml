@@ -94,7 +94,7 @@ jobs:
         run: |
           docker network create dpm-test
           docker run -d --name dpm-postgres --network dpm-test \
-            -e "POSTGRES_PASSWORD=$(openssl rand -hex 32)" postgres:16
+            -e "POSTGRES_PASSWORD=$(openssl rand -hex 32)" "$IMAGE:$IMAGE_VERSION-pg16"
           for attempt in {1..30}; do
             if docker exec dpm-postgres pg_isready -h 127.0.0.1 -q; then break; fi
             sleep 2
@@ -139,10 +139,21 @@ jobs:
             trivy image --format cyclonedx --output "$report.cdx.json" "$image"
             jq -e '.components | length > 0' "$report.cdx.json" >/dev/null
             jq -e '[.Results[]?.Licenses[]?] | length > 0' "$report.licenses.json" >/dev/null
-            trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 "$image"
+            trivy image --scanners vuln --severity CRITICAL --exit-code 1 "$image"
             docker save "$image" -o "$RUNNER_TEMP/image.tar"
             gitleaks dir --config scripts/gitleaks-images.toml --redact=100 --no-banner --max-archive-depth=3 "$RUNNER_TEMP/image.tar"
           done
+      - name: Verify published database and backup runtimes
+        run: |
+          for major in 16 17 18; do
+            image="$IMAGE:$IMAGE_VERSION-pg$major"
+            docker buildx imagetools inspect "$image" --raw | jq -e \
+              '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]'
+            docker pull "$image"
+            bash runtime/verify.sh "$image" "$major"
+            trivy image --format cyclonedx --output "$RUNNER_TEMP/inventory/postgres-$major-amd64.cdx.json" "$image"
+          done
+          cp runtime/libxml2.openvex.json "$RUNNER_TEMP/inventory/"
       - name: Validate standalone package without publishing
         run: |
           digest=$(docker image inspect --format '{{.Id}}' "$DEPLOY")
@@ -173,13 +184,11 @@ jobs:
           docker logout ghcr.io
           docker pull "$digest"
           docker pull "$IMAGE:$IMAGE_VERSION"
-          flags=(--generate-notes)
-          if [[ "$RELEASE_TAG" == *-rc.* ]]; then
-            flags=(--draft --prerelease --latest=false --title "$RELEASE_TAG")
-          fi
+          flags=(--draft --title "$RELEASE_TAG")
+          if [[ "$RELEASE_TAG" == *-rc.* ]]; then flags+=(--prerelease --latest=false); fi
           gh release create "$RELEASE_TAG" --verify-tag "${flags[@]}" \
             dist/davinci-resolve-project-server.yml dist/davinci-resolve-project-server-with-manager.yml dist/SHA256SUMS \
-            dist/*.cdx.json dist/*.licenses.json dist/LICENSE dist/THIRD-PARTY-NOTICES.md
+            dist/*.json dist/LICENSE dist/THIRD-PARTY-NOTICES.md
       - name: Print test container logs on failure
         if: failure()
         run: |

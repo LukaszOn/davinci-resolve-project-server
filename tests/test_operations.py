@@ -38,6 +38,18 @@ class OperationsTests(unittest.TestCase):
         self.settings["PANEL_ADMIN_PASSWORD"] = "x"
         self.assertTrue(doctor.check(self.services, self.settings)[0])
 
+    def test_runtime_tag_identifies_the_cluster_directory(self):
+        db = self.services["postgres"]
+        with tempfile.TemporaryDirectory() as work:
+            data = Path(work)
+            db["volumes"][0].update(type="bind", source=str(data))
+            (data / "17/docker").mkdir(parents=True)
+            (data / "17/docker/PG_VERSION").write_text("17\n")
+            for major in ("16", "17", "18", "19", "invalid"):
+                db["image"] = f"ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg{major}"
+                errors, _ = doctor.check(self.services, self.settings)
+                self.assertEqual(bool(errors), major != "17", (major, errors))
+
     def test_backup_roles_cannot_be_used_as_administrators(self):
         for login in ("dpm_backup_reader", "dpm_dump_test", "dpm_replica"):
             with self.subTest(login=login):

@@ -1,6 +1,6 @@
 # Project Server for DaVinci Resolve
 
-[Polski](README.pl.md) · [0.6.0 RC3 (test release)](CHANGELOG.md) · [Upgrade](docs/operations.md#upgrade)
+[Polski](README.pl.md) · [0.6.0](CHANGELOG.md) · [Download](https://github.com/LukaszOn/davinci-resolve-project-server/releases/tag/v0.6.0) · [Upgrade](docs/operations.md#upgrade)
 
 Host DaVinci Resolve network project libraries on PostgreSQL 16–18. Docker Compose starts the database and a backup service that creates a separate archive for each library and checks it for readability. The optional web panel lets you manage accounts, permissions and backups.
 
@@ -8,7 +8,7 @@ Host DaVinci Resolve network project libraries on PostgreSQL 16–18. Docker Com
 
 ## Start a new server
 
-These commands use `docker-compose.yml` from the repository. Packages from the [Manager setup wizard](docs/wizard.md) include their own instructions in `START.txt`.
+The server runs on Linux AMD64 and ARM64. These commands use `docker-compose.yml` from the repository. Packages from the [Manager setup wizard](docs/wizard.md) include their own instructions in `START.txt`.
 
 Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`. The defaults are `POSTGRES_VERSION=18` and `RESOLVE_LIBRARY=studio`. If you need the [web panel or pgAdmin](docs/setup.md#options-for-a-new-server), enable them before the first start.
 

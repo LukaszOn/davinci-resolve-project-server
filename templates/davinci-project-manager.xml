@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>Project Manager for DaVinci Resolve</Name>
-  <Repository>ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-rc.3</Repository>
+  <Repository>ghcr.io/lukaszon/davinci-project-manager-web:0.6.0</Repository>
   <Registry>https://github.com/LukaszOn/davinci-resolve-project-server/pkgs/container/davinci-project-manager-web</Registry>
   <Network>bridge</Network>
   <Privileged>false</Privileged>

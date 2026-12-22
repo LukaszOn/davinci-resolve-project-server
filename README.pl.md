@@ -1,6 +1,6 @@
 # Project Server for DaVinci Resolve
 
-[English](README.md) · [Wersja testowa 0.6.0 RC3](CHANGELOG.md) · [Aktualizacja](docs/operacje.md#aktualizacja)
+[English](README.md) · [0.6.0](CHANGELOG.md) · [Pobierz](https://github.com/LukaszOn/davinci-resolve-project-server/releases/tag/v0.6.0) · [Aktualizacja](docs/operacje.md#aktualizacja)
 
 Biblioteki sieciowe DaVinci Resolve na PostgreSQL 16–18. Docker Compose uruchamia bazę i usługę kopii, która dla każdej biblioteki tworzy osobne archiwum i sprawdza jego odczyt. W opcjonalnym panelu WWW możesz zarządzać kontami, uprawnieniami i kopiami.
 
@@ -8,7 +8,7 @@ Biblioteki sieciowe DaVinci Resolve na PostgreSQL 16–18. Docker Compose urucha
 
 ## Uruchom nowy serwer
 
-Poniższe polecenia dotyczą `docker-compose.yml` z repozytorium. Pakiety z [konfiguratora Managera](docs/kreator.md) mają własne instrukcje w `START.txt`.
+Serwer działa na Linux AMD64 i ARM64. Poniższe polecenia dotyczą `docker-compose.yml` z repozytorium. Pakiety z [konfiguratora Managera](docs/kreator.md) mają własne instrukcje w `START.txt`.
 
 Skopiuj `.env.example` do `.env` i ustaw `POSTGRES_PASSWORD`. Domyślne wartości to `POSTGRES_VERSION=18` i `RESOLVE_LIBRARY=studio`. Jeśli potrzebujesz [panelu WWW lub pgAdmin](docs/instalacja.md#opcje-nowego-serwera), włącz je przed pierwszym startem.
 

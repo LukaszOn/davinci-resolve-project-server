@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 · 2026-12-22
+
+- PostgreSQL 16, 17 and 18 and the backup worker now use the same Debian 13 runtime for AMD64 and ARM64. The database major version, directory layout and backup format stay unchanged.
+- Rebuilt gosu and go-cron with Go 1.27.5 and backported the libxml2 fix. See [runtime verification](SECURITY.md#postgresql-runtime-in-060) for the raw scan and the package-specific OpenVEX statement.
+- Manager 0.10.0 imports previously generated RC2 packages and preserves project names, credentials and data paths. The optional Windows x64 executable is unsigned.
+
 ## 0.6.0 RC3 · 2026-12-22
 
 - **Library identity** · The worker checks the source cluster and database before rotating archives. Reusing an old database name with outstanding access grants requires administrator review.

@@ -2,7 +2,7 @@
 
 [Project Server](../README.md) · [Polski](kreator.md)
 
-Manager 0.10.0 RC2 for Windows x64 can prepare the Docker files without connecting to a database. If you already run a server, [import your existing files](#edit-a-manager-deployment) to keep the passwords and point Docker at the right data.
+Manager 0.10.0 for Windows x64 can prepare the Docker files without connecting to a database. If you already run a server, [import your existing files](#edit-a-manager-deployment) to keep the passwords and point Docker at the right data.
 
 ## 1. Prepare files
 

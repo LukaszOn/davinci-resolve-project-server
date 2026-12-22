@@ -192,7 +192,7 @@ def run(root):
                     "--mount", "type=volume,source="+auth+",target=/auth,readonly",
                     "--mount", "type=bind,source="+str(script)+",target=/prepare.sh,readonly",
                     "-e", "DPM_RETURN_ID="+next_hosts[0].name, "-e", "DPM_LIBRARY=studio", "-e", "DPM_EDITOR="+editor,
-                    "--entrypoint", "bash", "postgres:16", "/prepare.sh", *flags, blocked=blocked)
+                    "--entrypoint", "bash", "ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg16", "/prepare.sh", *flags, blocked=blocked)
 
             consent = ["--both-fenced", "--verified-copy"]
             prepare(blocked=True)

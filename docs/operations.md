@@ -129,6 +129,8 @@ Restore the data to a new volume on a compatible platform with the same `PGDATA`
 
 ## Upgrade
 
+Version 0.6.0 uses the same Debian 13 runtime for PostgreSQL and scheduled backups. Keep the existing major version. To upgrade a Manager deployment, import its original package in Manager 0.10.0 and regenerate files for each host. For a pair, stop writes, update both hosts and check streaming before reopening access. An offline recovery still uses the image saved with the original cluster.
+
 **Changing the PostgreSQL major version requires a migration.** Prepare a new instance and restore the library from a logical archive. Check compatibility with your version of Resolve before switching the team over.
 
 1. Verify the backup and test a restore. Keep the same Compose variant, project name, paths and volumes, including `backup-auth`. **Never use `down -v` during an upgrade.**

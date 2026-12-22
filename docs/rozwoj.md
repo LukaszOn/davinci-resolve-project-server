@@ -38,13 +38,15 @@ Edytuj szablony w `deployment/`. Po zmianie uruchom `python scripts/compose.py`.
 
 ## Aktualizacja konfiguratora
 
-Uruchom `python scripts/desktop.py` w sprawdzonej, czystej kopii. Porównaj `dist/ServerTemplates.json` z `engine/ServerTemplates.json` w pakiecie źródłowym Managera 0.10.0 RC2. Przenieś wyłącznie sprawdzony katalog szablonów. Zbuduj aplikację i uruchom testy kreatora LAB oraz próbę bazy zgodnie z jej README. Starszy Manager 0.9.7 używa `dotnet run --project tests/Configurator.csproj -c Release`. Wygenerowane paczki serwerów i pliki środowiska są prywatne.
+Uruchom `python scripts/desktop.py` w sprawdzonej, czystej kopii. Porównaj `dist/ServerTemplates.json` z `engine/ServerTemplates.json` w pakiecie źródłowym Managera 0.10.0. Przenieś wyłącznie sprawdzony katalog szablonów. Zbuduj aplikację i uruchom testy kreatora LAB oraz próbę bazy zgodnie z jej README. Starszy Manager 0.9.7 używa `dotnet run --project tests/Configurator.csproj -c Release`. Wygenerowane paczki serwerów i pliki środowiska są prywatne.
 
 ## Przygotowanie wydania
 
+Na `main` uruchom najpierw **Build PostgreSQL runtime** z nowym numerem wersji, np. `0.6.0`. Na podstawie `runtime/postgres.tsv` proces buduje PostgreSQL 16–18 dla AMD64 i ARM64. Sprawdza poprawkę XML i testuje każdy obraz przed utworzeniem wspólnego tagu. Zaktualizuj wersję w szablonach Compose i replikacji, odtwórz oba katalogi szablonów i uruchom testy.
+
 Ustaw wersję obrazu Unraid w `templates/davinci-project-manager.xml`. W GitHub Actions wybierz **Check or publish a release** na `main`. Podaj istniejący tag, np. `v0.6.0` lub `v0.6.0-rc.3`. Zostaw potwierdzenie puste do próby bez publikowania.
 
-Dla wersji RC zadanie publikacji tworzy szkic wydania przedpremierowego. Przed publikacją sprawdź załączniki, dodaj pakiety Managera i uzupełnij sumy kontrolne. Obrazy panelu i instalatora korzystają z jednego publicznego pakietu GHCR. Tag instalatora ma końcówkę `-deployment`. Plik Compose z wydania wskazuje obraz przez jego skrót.
+Zadanie publikacji tworzy szkic wydania. Dla tagów RC dodatkowo zaznacza opcję wydania przedpremierowego. Przed publikacją sprawdź załączniki, dodaj pakiety Managera i uzupełnij sumy kontrolne. Obrazy panelu i instalatora korzystają z jednego publicznego pakietu GHCR. Tag instalatora ma końcówkę `-deployment`. Plik Compose z wydania wskazuje obraz przez jego skrót.
 
 Po sprawdzeniu wyników wpisz `PUBLISH v0.6.0`, podstawiając dokładny tag. Workflow sprawdza pochodzenie commita, testuje instalację i odtworzenie, skanuje kod i obrazy, a następnie wysyła wersjonowane obrazy do GHCR. Pierwsze wydanie może wymagać ustawienia publicznej widoczności pakietów przed ponowieniem publikacji. Do wydania trafiają pliki Compose, licencje, raporty i spis składników CycloneDX każdego publikowanego obrazu oraz `SHA256SUMS`. Przed publikacją oceń wyniki skanów i obowiązki udostępnienia źródeł.
 

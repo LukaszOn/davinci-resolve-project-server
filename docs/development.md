@@ -38,13 +38,15 @@ Edit templates in `deployment/` and run `python scripts/compose.py` to regenerat
 
 ## Refresh desktop templates
 
-Run `python scripts/desktop.py` in a clean reviewed checkout. Compare `dist/ServerTemplates.json` with `engine/ServerTemplates.json` in the Manager 0.10.0 RC2 source package. Copy only a reviewed catalog. Use the build, LAB wizard tests and database drill in its README. Older Manager 0.9.7 sources use `dotnet run --project tests/Configurator.csproj -c Release`. Generated host ZIP archives and environment files are private.
+Run `python scripts/desktop.py` in a clean reviewed checkout. Compare `dist/ServerTemplates.json` with `engine/ServerTemplates.json` in the Manager 0.10.0 source package. Copy only a reviewed catalog. Use the build, LAB wizard tests and database drill in its README. Older Manager 0.9.7 sources use `dotnet run --project tests/Configurator.csproj -c Release`. Generated host ZIP archives and environment files are private.
 
 ## Prepare a release
 
+Run **Build PostgreSQL runtime** on `main` first with the new version, e.g. `0.6.0`. It builds PostgreSQL 16–18 for AMD64 and ARM64 from `runtime/postgres.tsv`. The build verifies the XML backport and tests each image before assembling its public tag. Update the version in the Compose and replication templates, regenerate both catalogs and run the tests.
+
 Set the Unraid image version in `templates/davinci-project-manager.xml`. On GitHub Actions choose **Check or publish a release** from `main`. Enter an existing tag such as `v0.6.0` or `v0.6.0-rc.3`. Leave confirmation blank for a dry run.
 
-For an RC, the publishing job creates a draft pre-release. Verify the assets, add the Manager packages and update the checksums before publishing. The web panel and deployment images share a public GHCR package. The deployment tag ends in `-deployment` and the release Compose file pins its digest.
+The publishing job creates a draft. RC tags also set the pre-release flag. Verify the assets, add the Manager packages and update the checksums before publishing. The web panel and deployment images share a public GHCR package. The deployment tag ends in `-deployment` and the release Compose file pins its digest.
 
 After reviewing results, enter `PUBLISH v0.6.0` using the exact tag. The workflow verifies commit ancestry, tests deployment and recovery, scans sources and images and pushes versioned images to GHCR. The first release may require setting package visibility to public before retrying. Release assets include Compose files, notices, license reports and a CycloneDX inventory for each published image, plus `SHA256SUMS`. Review the scan results and source distribution obligations before publishing.
 

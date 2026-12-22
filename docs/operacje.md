@@ -129,6 +129,8 @@ Odtwórz dane na zgodnej platformie, w nowym woluminie z tym samym układem `PGD
 
 ## Aktualizacja
 
+W 0.6.0 PostgreSQL i usługa kopii korzystają ze wspólnego obrazu opartego na Debianie 13. Zachowaj dotychczasową wersję główną bazy. Jeśli używasz Managera, wczytaj oryginalny pakiet w wersji 0.10.0 i wygeneruj pliki dla każdego serwera. Przy parze wstrzymaj zapisy, zaktualizuj oba serwery i sprawdź replikację przed wznowieniem pracy. Odtwarzanie offline nadal korzysta z obrazu zapisanego z oryginalnym klastrem.
+
 **Zmiana głównej wersji PostgreSQL wymaga migracji.** Przygotuj nową instancję i odtwórz bibliotekę z archiwum logicznego. Sprawdź zgodność z używaną wersją Resolve, zanim podłączysz zespół.
 
 1. Sprawdź kopię i próbne odtworzenie. Zachowaj wariant Compose, nazwę projektu, ścieżki i woluminy, w tym `backup-auth`. **Nie używaj `down -v`.**

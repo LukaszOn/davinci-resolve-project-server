@@ -82,7 +82,14 @@ rm -f /status/results
 for keep in "$BACKUP_KEEP_DAYS" "$BACKUP_KEEP_WEEKS" "$BACKUP_KEEP_MONTHS"; do
     [[ "$keep" =~ ^[1-9][0-9]{0,3}$ ]] || { echo 'Invalid retention. Use 1 to 9999.' >&2; exit 2; }
 done
-source /env.sh
+PGPASSWORD=$(cat "$POSTGRES_PASSWORD_FILE")
+[[ -n "$PGPASSWORD" ]] || { echo 'Missing backup credentials.' >&2; exit 1; }
+export PGPASSWORD PGHOST="$POSTGRES_HOST" PGUSER="$POSTGRES_USER" PGPORT="${POSTGRES_PORT:-5432}"
+KEEP_MINS=${BACKUP_KEEP_MINS:-1440}
+[[ $KEEP_MINS =~ ^[0-9]{1,9}$ ]] || { echo 'Invalid minute retention.' >&2; exit 2; }
+KEEP_DAYS=$BACKUP_KEEP_DAYS
+KEEP_WEEKS=$((BACKUP_KEEP_WEEKS * 7 + 1))
+KEEP_MONTHS=$((BACKUP_KEEP_MONTHS * 31 + 1))
 export PGCONNECT_TIMEOUT=5 PGOPTIONS='-c lock_timeout=5s'
 # A failed first write (for example a full disk) must not leave a truncated
 # identity file that blocks this folder after space has been freed.
@@ -329,4 +336,4 @@ chmod 644 "$plan"
 mv -Tf -- "$plan" /status/.schedule
 rm -f /status/.no-schedule
 manual_loop &
-exec /init.sh
+exec /usr/local/bin/go-cron -s "$SCHEDULE" -p 0 -- /backup.sh

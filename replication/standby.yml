@@ -1,7 +1,7 @@
 # Separate standby host only.
 services:
   standby:
-    image: postgres:${POSTGRES_VERSION:?Match the primary major version}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:?Match the primary major version}
     environment:
       PRIMARY_VPN_IP: ${PRIMARY_VPN_IP:?Set the primary private IPv4 address}
       PRIMARY_PORT: ${PRIMARY_PORT:-5432}

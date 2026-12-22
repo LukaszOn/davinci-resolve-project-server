@@ -6,7 +6,7 @@ Keep the Compose file used by the running server. Switching variants can attach 
 
 ## Options for a new server
 
-In the full repository, copy `.env.example` to `.env`. Set `POSTGRES_PASSWORD` and choose where to store your data.
+Server and backup images for Linux AMD64 and ARM64 are available on GHCR. In the full repository, copy `.env.example` to `.env`. Set `POSTGRES_PASSWORD` and choose where to store your data.
 
 | Installation | Where the database and backups live |
 | --- | --- |

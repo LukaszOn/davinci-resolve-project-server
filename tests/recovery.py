@@ -47,7 +47,7 @@ def drill(folder, major):
     (folder / "test.env").touch()
     volume = None
     source = docker("run", "-d", "--network", "none", "-e", "POSTGRES_PASSWORD",
-                    "--name", name, "postgres:" + major)
+                    "--name", name, "ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg" + major)
     try:
         docker("exec", source, "bash", "-ec", "for i in {1..60}; do pg_isready -h 127.0.0.1 -U postgres && exit 0; sleep 1; done; exit 1")
         query(source, "CREATE ROLE test_editor; CREATE TABLE sample AS SELECT 42 AS value; "

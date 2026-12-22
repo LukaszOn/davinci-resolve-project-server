@@ -2,7 +2,7 @@
 
 [Project Server](../README.pl.md) · [English](wizard.md)
 
-W Managerze 0.10.0 RC2 dla Windows x64 przygotujesz pliki do uruchomienia serwera w Dockerze. Możesz to zrobić bez połączenia z bazą. Jeśli serwer już działa, [wczytaj obecną konfigurację](#zmiana-konfiguracji-z-managera), żeby zachować hasła i podłączyć właściwe dane.
+W Managerze 0.10.0 dla Windows x64 przygotujesz pliki do uruchomienia serwera w Dockerze. Możesz to zrobić bez połączenia z bazą. Jeśli serwer już działa, [wczytaj obecną konfigurację](#zmiana-konfiguracji-z-managera), żeby zachować hasła i podłączyć właściwe dane.
 
 ## 1. Przygotuj pliki
 

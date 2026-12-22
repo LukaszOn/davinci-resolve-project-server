@@ -1,7 +1,7 @@
 # Reuse the standby project after manual promotion only.
 services:
   standby:
-    image: postgres:${POSTGRES_VERSION:?Match the standby version}
+    image: ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg${POSTGRES_VERSION:?Match the standby version}
     environment:
       PGDATA: /var/lib/postgresql/replica/db
       POSTGRES_USER: ${POSTGRES_USER:-postgres}

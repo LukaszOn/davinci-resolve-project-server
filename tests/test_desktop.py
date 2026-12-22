@@ -16,6 +16,18 @@ class DesktopTests(unittest.TestCase):
     def setUpClass(cls):
         cls.parts = templates()
 
+    def test_database_and_backup_use_the_same_patched_runtime(self):
+        prefix = "ghcr.io/lukaszon/davinci-project-manager-web:0.6.0-pg"
+        for text in (render(), render(local=True), render(manager=True)):
+            self.assertEqual(text.count("image: " + prefix + "${POSTGRES_VERSION:-18}"), 4)
+            self.assertNotIn("postgres-backup-local", text)
+            self.assertNotIn("image: postgres:", text)
+        for role in ("single", "primary", "standby", "writer", "restore", "verify"):
+            self.assertIn(prefix, self.parts[role], role)
+            self.assertNotIn("FROM postgres:", self.parts[role])
+        for name in ("standby.yml", "writer.yml", "return-volume.sh"):
+            self.assertIn(prefix, (ROOT / "replication" / name).read_text(encoding="utf-8"))
+
     def test_self_contained_builds_without_host_files(self):
         for name, template in self.parts.items():
             with self.subTest(name=name):

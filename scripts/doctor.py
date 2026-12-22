@@ -129,7 +129,9 @@ def check(services, settings):
     db = services["postgres"]
     backups = services["pgbackups"]
     manager = "panel-setup" in services
-    if db["image"].split(":")[-1] not in ("16", "17", "18"):
+    version = db["image"].rsplit(":", 1)[-1]
+    version = re.sub(r"^\d+\.\d+\.\d+-pg", "", version)
+    if version not in ("16", "17", "18"):
         errors.append("POSTGRES_VERSION must be 16, 17 or 18.")
     user = db["environment"]["POSTGRES_USER"]
     if user in ("dpm_backup_reader", "dpm_replica", "resolve_panel_members") or user.startswith((
@@ -230,7 +232,6 @@ def check(services, settings):
         warnings.append("Check Docker volume placement and keep an off-host backup.")
     if data["type"] == "bind":
         location = Path(data["source"])
-        version = db["image"].split(":")[-1]
         marker = location / version / "docker/PG_VERSION"
         if (location / ".dpm-store").exists() or (location / ".dpm-system").exists():
             errors.append("POSTGRES_DATA_DIR points to a backup folder. Check both storage paths.")

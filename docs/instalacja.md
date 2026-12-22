@@ -6,7 +6,7 @@ Przy działającym serwerze zachowaj dotychczasowy plik Compose. Zmiana wariantu
 
 ## Opcje nowego serwera
 
-W pełnym repozytorium skopiuj `.env.example` do `.env`. Ustaw `POSTGRES_PASSWORD` i wybierz, gdzie mają trafić dane.
+Obrazy serwera i kopii dla Linux AMD64 oraz ARM64 są dostępne w GHCR. W pełnym repozytorium skopiuj `.env.example` do `.env`. Ustaw `POSTGRES_PASSWORD` i wybierz, gdzie mają trafić dane.
 
 | Sposób instalacji | Gdzie są dane i kopie |
 | --- | --- |
