@@ -7,6 +7,7 @@
 .github/workflows/deployment-stacks.yml
 .github/workflows/lint.yml
 .github/workflows/publish-panel.yml
+.github/workflows/runtime.yml
 .github/workflows/stack-healthcheck.yml
 .github/workflows/stale.yml
 .gitignore
@@ -102,6 +103,11 @@ replication/standby.yml
 replication/status.sh
 replication/writer.sh
 replication/writer.yml
+runtime/.dockerignore
+runtime/Dockerfile
+runtime/libxml2.openvex.json
+runtime/postgres.tsv
+runtime/verify.sh
 scripts/compose.py
 scripts/desktop.py
 scripts/doctor.py

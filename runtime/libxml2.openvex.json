@@ -1,0 +1,22 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/LukaszOn/davinci-resolve-project-server/blob/v0.6.0/runtime/libxml2.openvex.json",
+  "author": "Project Server maintainers",
+  "timestamp": "2026-12-22T11:42:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-6653",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-6653"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3%2Bdpm1"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "This exact rebuild of the Debian package contains the Ubuntu backport of upstream 463bbeeca1805b5c4828f50d0fefc4eebaf620df. See runtime/Dockerfile. Unmodified Debian packages are outside this statement."
+    }
+  ]
+}

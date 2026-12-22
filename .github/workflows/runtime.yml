@@ -1,0 +1,75 @@
+name: Build PostgreSQL runtime
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Server version for new image tags
+        required: true
+        type: string
+permissions:
+  contents: read
+  packages: write
+env:
+  IMAGE: ghcr.io/lukaszon/davinci-project-manager-web
+  VERSION: ${{ inputs.version }}
+concurrency: postgres-runtime
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'LukaszOn/davinci-resolve-project-server'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          bash scripts/scan.sh
+      - name: Build and verify each major version
+        run: |
+          while read -r major digest <&3; do
+            [[ "$major" =~ ^1[678]$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            ref="$IMAGE:$GITHUB_SHA-pg$major-${{ matrix.arch }}"
+            docker build --build-arg "POSTGRES_IMAGE=postgres:$major-trixie@$digest" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              -t "$ref" runtime
+            bash runtime/verify.sh "$ref" "$major" </dev/null
+            docker save "$ref" -o "$RUNNER_TEMP/image.tar"
+            gitleaks dir --redact=100 --no-banner --max-archive-depth=4 "$RUNNER_TEMP/image.tar"
+          done 3<runtime/postgres.tsv
+      - name: Upload checked builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for major in 16 17 18; do
+            docker push "$IMAGE:$GITHUB_SHA-pg$major-${{ matrix.arch }}"
+          done
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish new multi-platform tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for major in 16 17 18; do
+            ref="$IMAGE:$VERSION-pg$major"
+            if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
+              echo "Refusing to overwrite $ref" >&2
+              exit 1
+            fi
+            docker buildx imagetools create -t "$ref" "$IMAGE:$GITHUB_SHA-pg$major-amd64" "$IMAGE:$GITHUB_SHA-pg$major-arm64"
+          done
